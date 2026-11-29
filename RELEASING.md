@@ -83,7 +83,11 @@ before anything is signed or published, and stops at the first failure:
    copies lived before PsyNeuView-archive#1319), starts the new install and requires
    the edit to be carried to `~/.psyneuview/working-copies`, to reopen with
    its edits, to stay put across a restart, and for a conflicting copy to be
-   kept and reported (#217). It skips itself, with a notice, while the pinned
+   kept and reported (#217). Since PsyNeuView#422 a Reference Model's copy
+   lives in `working-copies/reference-models/`; the check reads which layout
+   the bundle uses and, on the per-source one, also checks the move out of the
+   shared folder (sidecars carried, kept across a restart, a differing copy
+   already in `reference-models/` never overwritten). It skips itself, with a notice, while the pinned
    PsyNeuView predates #1319 — a gate for a feature the bundle doesn't have
    is neither a pass nor a failure. Reuses the environment step 4 built.
 
