@@ -340,8 +340,8 @@ if phase == "after-first-boot":
             "nothing of it is left in the shared working-copies folder")
         sep = separation()
         if say(isinstance(sep, dict), "the move into per-source folders was recorded at startup"):
-            say(sep.get("ok") is True, f"that move ok ({sep.get('ok')!r})")
-            say((sep.get("moved") or 0) >= 2, f"it moved >= 2 (moved {sep.get('moved')})")
+            say(sep.get("ok") is True, f"that move completed successfully ({sep.get('ok')!r})")
+            say((sep.get("moved") or 0) >= 2, f"it moved at least two files (moved {sep.get('moved')})")
             say(not sep.get("conflicts"), f"with no conflicts ({sep.get('conflicts')})")
             say(not sep.get("failures"), f"and no failures ({sep.get('failures')})")
         else:
@@ -397,11 +397,11 @@ elif phase == "after-restart":
     loc = json.load(open(sys.argv[2]))
     rec = (loc.get("appData") or {}).get("workingCopiesLastMigration")
     first = json.load(open(sys.argv[3]))
-    say(rec == first["migration"], "the migration record is unchanged after a restart (idempotent)"
+    say(rec == first["migration"], "the migration record is unchanged after a restart"
         if rec == first["migration"] else f"the record changed on restart: {json.dumps(rec)}")
     if PER_SOURCE:
         sep = separation()
-        say(sep == first["separation"], "the per-source move record is unchanged after a restart (idempotent)"
+        say(sep == first["separation"], "the per-source move record is unchanged after a restart"
             if sep == first["separation"] else f"the per-source record changed on restart: {json.dumps(sep)}")
     say(has(os.path.join(REF, MODEL + ".py"), MARKER), f"the edit is still in {REF_NAME}")
     say(os.path.isfile(os.path.join(REF, MODEL + ".pnlview.json")), "and so is its layout sidecar")
@@ -496,7 +496,7 @@ if [ "${PER_SOURCE}" = "1" ]; then
     echo ""
     echo "Conflict (a different copy already in working-copies/reference-models):"
     stop_backend
-    OTHER2="Nieuwenhuis2005Model"
+    OTHER2="stroop_reference_with_lc"
     OTHER2_PRISTINE="${NEW}/backend/reference_models/${OTHER2}.py"
     if [ -f "${OTHER2_PRISTINE}" ]; then
         { cat "${OTHER2_PRISTINE}"; printf '\n# the older edit\n'; } > "${OLD}/backend/${OTHER2}.py"
