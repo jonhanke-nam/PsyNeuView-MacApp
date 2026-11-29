@@ -10,6 +10,14 @@
 # over at startup. This check plants an edit under the old rule, starts the
 # NEW install beside the old one, and requires the edit to come through.
 #
+# Since PsyNeuView#422 each source has its own folder inside working-copies
+# (reference-models/, demos/, psyneulink-examples/<source>/), and copies left
+# in the shared folder are moved into theirs at startup, right after the
+# move above. The check reads which layout the bundle uses from the bundle
+# itself, and on the per-source layout also requires that second move to keep
+# every edit and sidecar, to stay put across a restart, and never to
+# overwrite a copy already in a source's folder.
+#
 # Mirrors the app rather than reimplementing it, like verify-bundled-install.sh:
 #   - unpacks the staged archive as BundledPsyNeuView.ensureUnpacked does, into
 #     <home>/Library/Application Support/PsyNeuView/psyneuview-<version>
@@ -147,6 +155,16 @@ tar xzf "${ARCHIVE}" -C "${SUPPORT}"
 NEW="${SUPPORT}/${NAME}"
 check "new install unpacked (${NAME})" "test -f '${NEW}/backend/app/main.py' && test -f '${NEW}/BUNDLED_VERSION'"
 
+# Per-source folders (PsyNeuView#422): a Reference Model's working copy is in
+# working-copies/reference-models/. Older bundles keep it in working-copies/.
+PER_SOURCE=0
+if /usr/bin/grep -q '^REFERENCE_SUBDIR = "reference-models"' "${NEW}/backend/app/services/working_copies.py"; then
+    PER_SOURCE=1
+    echo "  — working copies are kept per source (PsyNeuView#422): Reference Models in working-copies/reference-models/"
+else
+    echo "  — working copies share one folder (before PsyNeuView#422)"
+fi
+
 OLD="${SUPPORT}/psyneuview-0.0.0-old"
 mkdir -p "${WORK}/old"
 tar xzf "${ARCHIVE}" -C "${WORK}/old"
@@ -225,7 +243,7 @@ start_backend() {
         HOME="${HOME_TMP}" \
         PSYNEUVIEW_DEPLOYMENT_MODE=mac_app \
         PSYNEUVIEW_MODELS_DIR="${WORK}/models" \
-        PSYNEUVIEW_CONFIG_FILE="${HOME_TMP}/.psyneuview.json" \
+        PSYNEUVIEW_CONFIG_FILE="${CONFIG}" \
         VIRTUAL_ENV="${VENV}" PATH="${VENV}/bin:${PATH}" \
         "${VENV}/bin/python" -m uvicorn app.main:app --port "${PORT}" \
         >"${WORK}/backend-${BOOTS}.log" 2>&1) &
@@ -276,6 +294,22 @@ OLD_BACKEND = os.path.join(os.environ["OLD"], "backend")
 NEW = os.environ["NEW"]
 MODEL = os.environ["MODEL"]
 MARKER = os.environ["MARKER"]
+PER_SOURCE = os.environ.get("PER_SOURCE") == "1"
+# Where a Reference Model's working copy lives: its own folder since #422.
+REF = os.path.join(WC, "reference-models") if PER_SOURCE else WC
+REF_NAME = "working-copies/reference-models" if PER_SOURCE else "working-copies"
+CONFIG = os.environ["CONFIG"]
+
+def separation():
+    # The record of the move into per-source folders. The preferences file
+    # is the only place it is kept; /api/locations doesn't report it.
+    try:
+        return json.load(open(CONFIG)).get("working_copies_last_separation")
+    except (OSError, ValueError):
+        return None
+
+def has(path, text):
+    return os.path.isfile(path) and text in open(path).read()
 
 if phase == "after-first-boot":
     loc = json.load(open(sys.argv[2]))
@@ -297,9 +331,21 @@ if phase == "after-first-boot":
     say(real(OLD_BACKEND) in reals(rec.get("from")), f"'from' names the old install's backend/ ({rec.get('from')})")
     say(real(rec.get("to")) == real(WC), f"'to' is the working-copies folder ({rec.get('to')})")
     # Step 6
-    moved = os.path.join(WC, MODEL + ".py")
-    say(os.path.isfile(moved) and MARKER in open(moved).read(), "the edited model is in working-copies, marker intact")
-    say(os.path.isfile(os.path.join(WC, MODEL + ".pnlview.json")), "its layout sidecar came with it")
+    moved = os.path.join(REF, MODEL + ".py")
+    say(has(moved, MARKER), f"the edited model is in {REF_NAME}, marker intact")
+    say(os.path.isfile(os.path.join(REF, MODEL + ".pnlview.json")), "its layout sidecar came with it")
+    if PER_SOURCE:
+        say(not os.path.exists(os.path.join(WC, MODEL + ".py"))
+            and not os.path.exists(os.path.join(WC, MODEL + ".pnlview.json")),
+            "nothing of it is left in the shared working-copies folder")
+        sep = separation()
+        if say(isinstance(sep, dict), "the move into per-source folders was recorded at startup"):
+            say(sep.get("ok") is True, f"that move ok ({sep.get('ok')!r})")
+            say((sep.get("moved") or 0) >= 2, f"it moved >= 2 (moved {sep.get('moved')})")
+            say(not sep.get("conflicts"), f"with no conflicts ({sep.get('conflicts')})")
+            say(not sep.get("failures"), f"and no failures ({sep.get('failures')})")
+        else:
+            print("  record: " + json.dumps(sep))
     say(not os.path.exists(os.path.join(OLD_BACKEND, MODEL + ".py")), "the edit is gone from the old install's backend/")
     say(not os.path.exists(os.path.join(OLD_BACKEND, MODEL + ".pnlview.json")), "so is its sidecar")
     before = set(open(sys.argv[3]).read().split("\n")) - {""}
@@ -337,12 +383,12 @@ if phase == "after-first-boot":
     pnv = loc.get("psyneuview") or {}
     say(pnv.get("kind") == "included", f"psyneuview.kind == 'included' ({pnv.get('kind')!r}): the check ran from a bundled tree")
     say(os.path.realpath(pnv.get("path") or "") == os.path.realpath(NEW), f"psyneuview.path is the new install ({pnv.get('path')})")
-    json.dump(rec, open(sys.argv[4], "w"), sort_keys=True)
+    json.dump({"migration": rec, "separation": separation()}, open(sys.argv[4], "w"), sort_keys=True)
 
 elif phase == "after-load":
     resp = json.load(open(sys.argv[2]))
     fp = resp.get("file_path") or ""
-    say(fp.startswith(WC + "/"), f"load opened the working copy under working-copies ({fp})")
+    say(fp.startswith(REF + "/"), f"load opened the working copy under {REF_NAME} ({fp})")
     wc = resp.get("workingCopy") or {}
     say(wc.get("diverged") is True, f"workingCopy.diverged == true ({wc})")
     say(MARKER in (resp.get("source") or ""), "the source served carries the marker")
@@ -351,26 +397,52 @@ elif phase == "after-restart":
     loc = json.load(open(sys.argv[2]))
     rec = (loc.get("appData") or {}).get("workingCopiesLastMigration")
     first = json.load(open(sys.argv[3]))
-    say(rec == first, "the migration record is unchanged after a restart (idempotent)"
-        if rec == first else f"the record changed on restart: {json.dumps(rec)}")
-    moved = os.path.join(WC, MODEL + ".py")
-    say(os.path.isfile(moved) and MARKER in open(moved).read(), "the edit is still in working-copies")
+    say(rec == first["migration"], "the migration record is unchanged after a restart (idempotent)"
+        if rec == first["migration"] else f"the record changed on restart: {json.dumps(rec)}")
+    if PER_SOURCE:
+        sep = separation()
+        say(sep == first["separation"], "the per-source move record is unchanged after a restart (idempotent)"
+            if sep == first["separation"] else f"the per-source record changed on restart: {json.dumps(sep)}")
+    say(has(os.path.join(REF, MODEL + ".py"), MARKER), f"the edit is still in {REF_NAME}")
+    say(os.path.isfile(os.path.join(REF, MODEL + ".pnlview.json")), "and so is its layout sidecar")
 
 elif phase == "after-conflict":
     loc = json.load(open(sys.argv[2]))
     rec = (loc.get("appData") or {}).get("workingCopiesLastMigration") or {}
     other = os.environ["OTHER"]
     old_file = os.path.join(OLD_BACKEND, other + ".py")
-    new_file = os.path.join(WC, other + ".py")
+    # The newer copy was planted in the shared folder, where it was before
+    # #422; on the per-source layout it then moves to reference-models/.
+    new_file = os.path.join(REF, other + ".py")
     say(real(old_file) in reals(rec.get("conflicts")), f"the differing old copy is listed in conflicts ({rec.get('conflicts')})")
     say(rec.get("ok") is True and not rec.get("failures"), "a conflict is not a failure")
-    say(os.path.isfile(old_file) and "# the older edit" in open(old_file).read(), "the old copy stays where it was")
-    say(os.path.isfile(new_file) and "# the newer edit" in open(new_file).read(), "the copy already in working-copies is kept")
-    say(os.path.isfile(os.path.join(WC, MODEL + ".py")), "the earlier migrated edit is untouched")
+    say(has(old_file, "# the older edit"), "the old copy stays where it was")
+    say(has(new_file, "# the newer edit"), f"the copy already in working-copies is kept (now in {REF_NAME})")
+    say(has(os.path.join(REF, MODEL + ".py"), MARKER), "the earlier migrated edit is untouched")
+
+elif phase == "after-source-conflict":
+    # A copy already in reference-models/ that differs from the old install's:
+    # the one in reference-models/ is kept, and the old edit is not lost —
+    # it is left in the shared folder (or the old backend/) and reported.
+    other = os.environ["OTHER2"]
+    old_file = os.path.join(OLD_BACKEND, other + ".py")
+    shared_file = os.path.join(WC, other + ".py")
+    kept = os.path.join(REF, other + ".py")
+    say(has(kept, "# the newer edit"), f"the copy already in {REF_NAME} is kept")
+    say(has(shared_file, "# the older edit") or has(old_file, "# the older edit"),
+        "the differing old edit is not lost (left in the shared folder or the old backend/)")
+    mig = (json.load(open(sys.argv[2])).get("appData") or {}).get("workingCopiesLastMigration") or {}
+    sep = separation() or {}
+    listed = reals(mig.get("conflicts")) + reals(sep.get("conflicts"))
+    say(real(shared_file) in listed or real(old_file) in listed,
+        f"and it is listed as a conflict (migration {mig.get('conflicts')}, per-source {sep.get('conflicts')})")
+    say(not mig.get("failures") and not sep.get("failures"), "a conflict is not a failure")
+    say(has(os.path.join(REF, MODEL + ".py"), MARKER), "the earlier migrated edit is still untouched")
 else:
     print("BAD:unknown phase " + phase)
 PY
-export HOME_TMP SUPPORT OLD NEW MODEL MARKER WORK
+CONFIG="${HOME_TMP}/.psyneuview.json"
+export HOME_TMP SUPPORT OLD NEW MODEL MARKER WORK PER_SOURCE CONFIG
 
 # ── Steps 3–7: the first start of the new install ──
 echo ""
@@ -417,6 +489,26 @@ if [ -f "${OTHER_PRISTINE}" ]; then
     collect < <("${PYTHON}" "${CHECKS}" after-conflict "${WORK}/locations-3.json")
 else
     echo "  — no ${OTHER}.py in the bundle; conflict step skipped"
+fi
+
+# ── Step 9b: the same, against a copy already in its source's folder (#422) ──
+if [ "${PER_SOURCE}" = "1" ]; then
+    echo ""
+    echo "Conflict (a different copy already in working-copies/reference-models):"
+    stop_backend
+    OTHER2="Nieuwenhuis2005Model"
+    OTHER2_PRISTINE="${NEW}/backend/reference_models/${OTHER2}.py"
+    if [ -f "${OTHER2_PRISTINE}" ]; then
+        { cat "${OTHER2_PRISTINE}"; printf '\n# the older edit\n'; } > "${OLD}/backend/${OTHER2}.py"
+        mkdir -p "${HOME_TMP}/.psyneuview/working-copies/reference-models"
+        { cat "${OTHER2_PRISTINE}"; printf '\n# the newer edit\n'; } > "${HOME_TMP}/.psyneuview/working-copies/reference-models/${OTHER2}.py"
+        export OTHER2
+        start_backend
+        api locations > "${WORK}/locations-4.json"
+        collect < <("${PYTHON}" "${CHECKS}" after-source-conflict "${WORK}/locations-4.json")
+    else
+        echo "  — no ${OTHER2}.py in the bundle; per-source conflict step skipped"
+    fi
 fi
 
 echo ""
