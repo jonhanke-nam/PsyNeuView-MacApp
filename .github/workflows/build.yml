@@ -22,6 +22,11 @@ jobs:
       - name: swift test
         run: swift test
 
+      # The release's network retries: what counts as the network, and how
+      # often it tries again (#96).
+      - name: retry-on-network self-test
+        run: ./scripts/retry-on-network.sh --self-test
+
       # The parsing pnv-status relies on, against fixed inputs (#209).
       - name: pnv-status self-test
         run: ./scripts/pnv-status --self-test
