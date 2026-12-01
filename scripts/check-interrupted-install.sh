@@ -23,12 +23,17 @@ venv="$current/backend/.venv"
 marker="$venv/.psyneuview-setup"
 
 site="$(ls -d "$venv"/lib/python*/site-packages | head -1)"
-[ -d "$site/uvicorn" ] || { echo "uvicorn isn't installed in '$site' to begin with" >&2; exit 2; }
 
-# The state an interrupted install leaves: unfinished, and no server.
-rm -rf "$site"/uvicorn "$site"/uvicorn-*.dist-info
-printf 'installing\n' > "$marker"
-echo "Left an interrupted install at $venv (marked installing, uvicorn removed)."
+# The state an interrupted install leaves: unfinished, and no server. Already
+# so when this is a second try after the network failed the first (#96).
+if [ "$(tr -d '[:space:]' < "$marker" 2>/dev/null || true)" = "installing" ] && [ ! -d "$site/uvicorn" ]; then
+  echo "The interrupted install from the last try is still in place at $venv; launching again."
+else
+  [ -d "$site/uvicorn" ] || { echo "uvicorn isn't installed in '$site' to begin with" >&2; exit 2; }
+  rm -rf "$site"/uvicorn "$site"/uvicorn-*.dist-info
+  printf 'installing\n' > "$marker"
+  echo "Left an interrupted install at $venv (marked installing, uvicorn removed)."
+fi
 
 # The breakdown of a first launch is kept elsewhere; this one is a repair.
 BOOT_BREAKDOWN="${BOOT_BREAKDOWN:-.build/boot-breakdown-interrupted.json}" \

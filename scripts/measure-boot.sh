@@ -90,7 +90,7 @@ PY
 # checklist (nothing installed, server only) still records its total.
 mkdir -p "$(dirname "$BREAKDOWN")"
 python3 - "$REPORT" "$BREAKDOWN" "$APP" <<'PY'
-import datetime, json, plistlib, subprocess, sys
+import datetime, json, os, plistlib, subprocess, sys
 report, out, app = sys.argv[1], sys.argv[2], sys.argv[3]
 m = json.load(open(report))
 steps = m.get("steps") or []
@@ -122,7 +122,8 @@ breakdown = {
     "app": app_version(),
     # CI runners start empty; a developer Mac does not. Said here, because
     # the two are not comparable and the baseline check says which it has.
-    "caches": "unknown",
+    # The release keeps uv's cache between runs and says which it had (#96).
+    "caches": os.environ.get("BOOT_CACHES") or "unknown",
     "healthSeconds": m["seconds"],
     "ceiling": m["ceiling"],
     "totalSeconds": total,

@@ -62,4 +62,41 @@ final class OfflineSetupTests: XCTestCase {
         XCTAssertTrue(message.contains("Try Again"))
         XCTAssertFalse(message.lowercased().contains("dns"))
     }
+
+    // MARK: - A blip, not an outage (#96)
+
+    /// What uv printed in the 0.6.17 release: PyPI timed out once.
+    func testATimeoutIsTheNetwork() {
+        XCTAssertTrue(PsyNeuLinkInstall.isNetworkFailure("""
+            error: Request failed after 3 retries in 131.1s
+              Caused by: Failed to fetch: `https://pypi.org/simple/leabra-psyneulink/`
+              Caused by: operation timed out
+            """))
+        XCTAssertTrue(PsyNeuLinkInstall.isNetworkFailure(
+            "fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com"))
+    }
+
+    /// A branch that doesn't exist is not the network, so it isn't retried.
+    func testAMissingBranchIsNot() {
+        XCTAssertFalse(PsyNeuLinkInstall.isNetworkFailure(
+            "error: Git operation failed\n  Caused by: failed to find branch `nope`"))
+    }
+
+    /// A couple of further tries, each wait longer than the last, and short
+    /// enough that a Mac that is really offline gets "Try Again" in under a
+    /// minute of waiting.
+    func testTheRetriesBackOffAndStayShort() {
+        let delays = PsyNeuLinkInstall.networkRetryDelays
+        XCTAssertGreaterThanOrEqual(delays.count, 1)
+        XCTAssertEqual(delays, delays.sorted())
+        XCTAssertGreaterThan(delays.first ?? 0, 0)
+        XCTAssertLessThanOrEqual(delays.reduce(0, +), 60)
+    }
+
+    func testTheRetryNoticeCountsTheTries() {
+        let total = PsyNeuLinkInstall.networkRetryDelays.count + 1
+        let notice = PsyNeuLinkInstall.retryNotice(delay: 10, attempt: 1)
+        XCTAssertTrue(notice.contains("10 s"))
+        XCTAssertTrue(notice.contains("try 2 of \(total)"))
+    }
 }

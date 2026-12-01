@@ -13,6 +13,13 @@ name: Release
 #
 # Run it by hand (Actions > Release > Run workflow) for a dry run: the same
 # gates on the current branch, with an unsigned app, and nothing published.
+#
+# A network blip must not fail a release (#96): 0.6.17 failed because PyPI
+# timed out once, and a re-run passed. So the steps that reach the network run
+# through scripts/retry-on-network.sh, which tries again after 30, 60 and 120
+# seconds when (and only when) the failure was the network; every check
+# installs one PsyNeuLink commit, resolved once at the start; and uv's cache
+# is kept between runs.
 on:
   push:
     tags:
@@ -22,7 +29,8 @@ on:
 jobs:
   release:
     runs-on: macos-15
-    timeout-minutes: 60
+    # Room for a few network retries (#96) on top of the usual ~15 minutes.
+    timeout-minutes: 90
     permissions:
       contents: write
 
@@ -91,6 +99,53 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "dmg=PsyNeuView-${VERSION}.dmg" >> "$GITHUB_OUTPUT"
 
+      # One PsyNeuLink for the whole run (#96). The app installs PsyNeuLink
+      # from Princeton's devel branch, and the release pins no commit of it, so
+      # until now each check installed whatever devel was at that moment, and
+      # a retry from the cache couldn't work: offline, uv can't look up what a
+      # branch points to. Resolving devel once and installing that commit in
+      # every check (the unattended first launch reads PSYNEUVIEW_PNL_REF)
+      # makes the checks agree, records exactly what was tested, and lets a
+      # cached copy stand in when the network blips.
+      - name: Pin PsyNeuLink for this run
+        run: |
+          set -euo pipefail
+          SHA="$(./scripts/retry-on-network.sh -- \
+                   git ls-remote https://github.com/PrincetonUniversity/PsyNeuLink.git refs/heads/devel \
+                 | awk '$2 == "refs/heads/devel" { print $1 }')"
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Couldn't resolve PsyNeuLink's devel branch to a commit (got '${SHA}')."
+            exit 1
+          fi
+          echo "PSYNEUVIEW_PNL_REF=${SHA}" >> "$GITHUB_ENV"
+          # uv's cache in a fixed place, so the next step can keep it between runs.
+          echo "UV_CACHE_DIR=${HOME}/Library/Caches/psyneuview-release-uv" >> "$GITHUB_ENV"
+          echo "PsyNeuLink for every check in this run: devel at ${SHA}"
+          echo "PsyNeuLink checked: PrincetonUniversity/PsyNeuLink devel at \`${SHA}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # uv's downloads and git checkouts, kept between release runs (#96), so a
+      # run fetches only what changed and a blip has less to hit. Keyed on what
+      # decides the packages: the bundled PsyNeuView, uv, Python and the
+      # PsyNeuLink commit; an older cache still serves most of the wheels.
+      - name: Restore uv's cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/psyneuview-release-uv
+          key: release-uv-${{ runner.os }}-${{ hashFiles('scripts/psyneuview-pin.conf', 'scripts/uv-runtime.conf', 'scripts/python-runtime.conf') }}-${{ env.PSYNEUVIEW_PNL_REF }}
+          restore-keys: |
+            release-uv-${{ runner.os }}-${{ hashFiles('scripts/psyneuview-pin.conf', 'scripts/uv-runtime.conf', 'scripts/python-runtime.conf') }}-
+            release-uv-${{ runner.os }}-
+
+      # The first-launch breakdown says whether its downloads were cached, so a
+      # warm run isn't read as a faster cold one (#215).
+      - name: Note whether uv's cache was warm
+        run: |
+          if [ -n "$(ls -A "${UV_CACHE_DIR}" 2>/dev/null)" ]; then
+            echo "BOOT_CACHES=warm" >> "$GITHUB_ENV"
+          else
+            echo "BOOT_CACHES=cold" >> "$GITHUB_ENV"
+          fi
+
       # The app's own tests. They ran on the PR that last changed the code, but
       # a release is built from exactly this commit, so it is tested exactly
       # here (#174).
@@ -156,20 +211,22 @@ jobs:
           set -euo pipefail
           # PsyNeuView is public: the workflow's own token is enough (it only
           # raises the API rate limit). PSYNEUVIEW_REPO_TOKEN is optional.
-          make python-runtime
-          make psyneuview-bundle
+          # Each fetch downloads to a temporary file and moves it into place,
+          # so trying again after a blip starts clean (#96).
+          ./scripts/retry-on-network.sh -- make python-runtime
+          ./scripts/retry-on-network.sh -- make psyneuview-bundle
           # uv too, or the gate below exercises the pip fallback rather than the
           # path that actually ships: `make app` fetches uv later, so the DMG has
           # it while the verification did not. A gate that tests a different
           # configuration from the release is worth very little. (#94, #45)
-          make uv-runtime
+          ./scripts/retry-on-network.sh -- make uv-runtime
 
       # The gate 0.5.0 lacked. Runs the whole install — venv from the bundled
       # interpreter, real dependency install, imports under the hardened runtime,
       # backend answering /health — before anything is signed or published, so a
       # bundle that cannot run never reaches the download page. (#45)
       - name: Verify the bundled install actually runs
-        run: ./scripts/verify-bundled-install.sh
+        run: ./scripts/retry-on-network.sh -- ./scripts/verify-bundled-install.sh
 
       - name: Build, sign, and create DMG
         if: github.event_name == 'push'
@@ -195,7 +252,9 @@ jobs:
         # the bundled PsyNeuView before it boots (#174): minutes, not seconds.
         env:
           BOOT_TIMEOUT: "900"
-        run: ./scripts/measure-boot.sh 0.25
+        # A failed first launch leaves no saved setup, so launching again
+        # starts the unattended install over, as Try Again would (#96).
+        run: ./scripts/retry-on-network.sh -- ./scripts/measure-boot.sh 0.25
 
       # The first launch step by step — unpacking, the environment, each phase
       # of the package install, the server — kept with the release so the
@@ -216,7 +275,9 @@ jobs:
       - name: An older install moves to this PsyNeuView
         env:
           BOOT_TIMEOUT: "900"
-        run: ./scripts/check-bundle-upgrade.sh 0.25
+        # The check puts the app's setup back as it found it whatever happens,
+        # so it can simply run again (#96).
+        run: ./scripts/retry-on-network.sh -- ./scripts/check-bundle-upgrade.sh 0.25
 
       # An install cut short has to be finished, not started from (#51).
       # Quitting during an update's install left an environment with no
@@ -225,7 +286,7 @@ jobs:
       - name: An interrupted install is finished on the next launch
         env:
           BOOT_TIMEOUT: "900"
-        run: ./scripts/check-interrupted-install.sh 0.25
+        run: ./scripts/retry-on-network.sh -- ./scripts/check-interrupted-install.sh 0.25
 
       # And a user's edits have to survive that move. Until PsyNeuView-archive#1319 a
       # working copy of a Reference Model lived in the install's own backend/,

@@ -24,6 +24,31 @@ enum UnattendedSetup {
         defaultSource.pipInstallArgs(branch: defaultBranch)
     }
 
+    /// Names one commit (or tag) of PsyNeuLink for an unattended install to
+    /// use in place of the `devel` branch (#96). The release workflow resolves
+    /// `devel` once and sets this, so every check in a run installs the same
+    /// PsyNeuLink, the log records which, and a retry from the cache can work:
+    /// offline, uv can install a commit it has seen but can't look up a branch.
+    static let pinnedRefVariable = "PSYNEUVIEW_PNL_REF"
+
+    /// What an unattended install installs: the default source, at the ref in
+    /// `PSYNEUVIEW_PNL_REF` when one is set and looks like a git ref.
+    static func pipArgs(environment: [String: String]) -> [String] {
+        guard let ref = pinnedRef(environment: environment) else { return defaultPipArgs }
+        return defaultSource.pipInstallArgs(branch: ref)
+    }
+
+    /// The ref in `PSYNEUVIEW_PNL_REF`, or nil when it is unset, empty, or not
+    /// something a git URL can carry safely (no spaces, no `..`, no `@`).
+    static func pinnedRef(environment: [String: String]) -> String? {
+        guard let raw = environment[pinnedRefVariable] else { return nil }
+        let ref = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ref.isEmpty, !ref.contains(".."),
+              ref.range(of: #"^[A-Za-z0-9][A-Za-z0-9._/-]*$"#, options: .regularExpression) != nil
+        else { return nil }
+        return ref
+    }
+
     /// Whether a launch with no setup should install by itself rather than
     /// show the wizard. Only when nobody can answer the wizard, and only from a
     /// bundled PsyNeuView: cloning needs choices the defaults can't make.

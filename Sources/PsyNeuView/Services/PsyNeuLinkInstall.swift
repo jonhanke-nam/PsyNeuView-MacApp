@@ -164,6 +164,13 @@ enum PsyNeuLinkInstall {
         "error sending request for url",
         "Failed to fetch:",
         "Network is unreachable",
+        // A server that answered too slowly, or a GitHub fetch that couldn't
+        // reach github.com: the 0.6.17 release met the first (#96).
+        "operation timed out",
+        "Connection timed out",
+        "Connection reset by peer",
+        "Could not resolve host",
+        "Temporary failure in name resolution",
     ]
 
     /// Whether a failed uv run failed for want of the network, rather than
@@ -182,6 +189,20 @@ enum PsyNeuLinkInstall {
         let at = out.first == "pip" ? min(2, out.count) : min(1, out.count)
         out.insert("--offline", at: at)
         return out
+    }
+
+    /// How long to wait before each further try online, in seconds, once a
+    /// run has failed for want of the network and the cache alone wasn't
+    /// enough (#96). A blip — PyPI timing out once, Wi-Fi coming back after
+    /// sleep — is usually over within a minute, and the retries cost
+    /// nothing when the network is fine. Short, because someone is watching:
+    /// a Mac that is really offline gets "Try Again" after these, not later.
+    static let networkRetryDelays: [UInt64] = [10, 30]
+
+    /// What the log says before each further try.
+    static func retryNotice(delay: UInt64, attempt: Int) -> String {
+        "Still couldn't reach the internet — trying again in \(delay) s "
+            + "(try \(attempt + 1) of \(networkRetryDelays.count + 1))."
     }
 
     /// What setup says when it couldn't reach the internet, even from the
