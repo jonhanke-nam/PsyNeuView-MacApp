@@ -2017,10 +2017,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installer.onDetail = { [weak self] step, detail in
             self?.startupProgress?.note(detail, under: ProgressStep(step))
         }
+        // The release pins one PsyNeuLink commit for all its checks (#96).
+        let environment = ProcessInfo.processInfo.environment
+        let unattendedPipArgs = UnattendedSetup.pipArgs(environment: environment)
+        if let ref = UnattendedSetup.pinnedRef(environment: environment) {
+            logCollector.add(
+                "Installing PsyNeuLink at \(ref), as \(UnattendedSetup.pinnedRefVariable) asks.",
+                source: .system)
+        }
         let ok = await installer.installAll(
             repoPath: BundledPsyNeuView.supportDirectory(),
             needsClone: false,
-            pnlPipArgs: UnattendedSetup.defaultPipArgs,
+            pnlPipArgs: unattendedPipArgs,
             useBundled: true
         )
         guard ok, let installed = installer.resolvedRepoPath else {
