@@ -244,11 +244,35 @@ enum PsyNeuLinkInstall {
     /// The environment uv runs with. A `UV_CACHE_DIR` already in the
     /// environment wins — the release checks and the first-launch profile
     /// set one to measure a cold cache — otherwise the app's own.
+    ///
+    /// It also asks git to store refs as "reftable" in any repository uv
+    /// creates. PsyNeuLink has branches whose names differ only in case
+    /// (`models/EGO/testing` and `models/ego/testing`). When uv can't look a
+    /// commit up through GitHub's API it fetches every branch, and git 2.52+
+    /// on a Mac's case-insensitive disk refuses those names with its default
+    /// ref storage, so the install fails. Reftable stores both. This goes
+    /// through git's environment config, so the user's own git settings are
+    /// untouched; git older than 2.45 ignores the setting.
     static func environment(base: [String: String], supportDirectory: URL) -> [String: String] {
         var env = base
         if env["UV_CACHE_DIR"]?.isEmpty ?? true {
             env["UV_CACHE_DIR"] = cacheDirectory(supportDirectory: supportDirectory).path
         }
+        addGitConfig(key: "init.defaultRefFormat", value: "reftable", to: &env)
         return env
+    }
+
+    /// Add one `git -c`-style setting through `GIT_CONFIG_COUNT`, after any
+    /// the environment already carries. A setting for the same key already
+    /// there wins.
+    static func addGitConfig(key: String, value: String, to env: inout [String: String]) {
+        let count = Int(env["GIT_CONFIG_COUNT"] ?? "") ?? 0
+        for i in 0..<max(count, 0) where env["GIT_CONFIG_KEY_\(i)"]?.lowercased() == key.lowercased() {
+            return
+        }
+        let index = max(count, 0)
+        env["GIT_CONFIG_KEY_\(index)"] = key
+        env["GIT_CONFIG_VALUE_\(index)"] = value
+        env["GIT_CONFIG_COUNT"] = String(index + 1)
     }
 }
