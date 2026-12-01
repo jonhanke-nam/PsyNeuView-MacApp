@@ -155,4 +155,35 @@ final class PsyNeuLinkInstallTests: XCTestCase {
         let blank = PsyNeuLinkInstall.environment(base: ["UV_CACHE_DIR": ""], supportDirectory: support)
         XCTAssertEqual(blank["UV_CACHE_DIR"], "/Users/someone/Library/Application Support/PsyNeuView/uv-cache")
     }
+
+    // MARK: Branch names that differ only in case
+
+    func testUvsGitStoresRefsAsReftable() {
+        // PsyNeuLink has models/EGO/testing and models/ego/testing; git 2.52+
+        // refuses to fetch both into the default ref storage on a Mac.
+        let support = URL(fileURLWithPath: "/Users/someone/Library/Application Support/PsyNeuView")
+        let env = PsyNeuLinkInstall.environment(base: ["PATH": "/usr/bin"], supportDirectory: support)
+        XCTAssertEqual(env["GIT_CONFIG_COUNT"], "1")
+        XCTAssertEqual(env["GIT_CONFIG_KEY_0"], "init.defaultRefFormat")
+        XCTAssertEqual(env["GIT_CONFIG_VALUE_0"], "reftable")
+    }
+
+    func testGitSettingsAlreadyInTheEnvironmentAreKept() {
+        let support = URL(fileURLWithPath: "/tmp/support")
+        let env = PsyNeuLinkInstall.environment(
+            base: ["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.proxy", "GIT_CONFIG_VALUE_0": "http://proxy:8080"],
+            supportDirectory: support)
+        XCTAssertEqual(env["GIT_CONFIG_COUNT"], "2")
+        XCTAssertEqual(env["GIT_CONFIG_KEY_0"], "http.proxy")
+        XCTAssertEqual(env["GIT_CONFIG_VALUE_0"], "http://proxy:8080")
+        XCTAssertEqual(env["GIT_CONFIG_KEY_1"], "init.defaultRefFormat")
+        XCTAssertEqual(env["GIT_CONFIG_VALUE_1"], "reftable")
+    }
+
+    func testARefFormatAlreadyChosenWins() {
+        let support = URL(fileURLWithPath: "/tmp/support")
+        let base = ["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "init.defaultRefFormat", "GIT_CONFIG_VALUE_0": "files"]
+        XCTAssertEqual(PsyNeuLinkInstall.environment(base: base, supportDirectory: support)
+            .filter { $0.key.hasPrefix("GIT_CONFIG") }, base)
+    }
 }
