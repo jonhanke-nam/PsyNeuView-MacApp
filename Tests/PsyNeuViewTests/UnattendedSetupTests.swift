@@ -39,4 +39,31 @@ final class UnattendedSetupTests: XCTestCase {
             UnattendedSetup.defaultPipArgs,
             PsyNeuLinkSource.github.pipInstallArgs(branch: "devel"))
     }
+
+    // MARK: - A pinned PsyNeuLink (#96)
+
+    private let sha = "0582845b5fa2d72ba10b7b9eca3f9ef43b2f12be"
+
+    func testWithoutThePinItIsDevel() {
+        XCTAssertEqual(UnattendedSetup.pipArgs(environment: [:]), UnattendedSetup.defaultPipArgs)
+        XCTAssertNil(UnattendedSetup.pinnedRef(environment: ["PSYNEUVIEW_PNL_REF": "  "]))
+    }
+
+    func testThePinNamesTheCommit() {
+        XCTAssertEqual(
+            UnattendedSetup.pipArgs(environment: ["PSYNEUVIEW_PNL_REF": sha]),
+            ["git+https://github.com/PrincetonUniversity/PsyNeuLink.git@\(sha)"])
+        XCTAssertEqual(UnattendedSetup.pinnedRef(environment: ["PSYNEUVIEW_PNL_REF": " \(sha)\n"]), sha)
+        XCTAssertEqual(UnattendedSetup.pinnedRef(environment: ["PSYNEUVIEW_PNL_REF": "v0.21.0.0"]), "v0.21.0.0")
+    }
+
+    /// Anything a git URL couldn't carry safely falls back to devel.
+    func testAStrangeRefIsIgnored() {
+        for bad in ["devel extra", "../x", "a..b", "x@y", "-rf", "x;y", "$(id)"] {
+            XCTAssertNil(UnattendedSetup.pinnedRef(environment: ["PSYNEUVIEW_PNL_REF": bad]), bad)
+            XCTAssertEqual(
+                UnattendedSetup.pipArgs(environment: ["PSYNEUVIEW_PNL_REF": bad]),
+                UnattendedSetup.defaultPipArgs, bad)
+        }
+    }
 }
