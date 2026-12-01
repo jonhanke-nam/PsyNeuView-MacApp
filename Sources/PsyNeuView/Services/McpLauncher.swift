@@ -26,10 +26,23 @@ import Darwin
 /// atomically, written beside the old one and renamed over it, so Claude
 /// never starts a half-written file. A PsyNeuView without the MCP command
 /// gets no launcher and no variable.
+///
+/// Only while the experimental assistant is on (PsyNeuView#179, #200): the
+/// assistant is off by default and not yet security-reviewed, so with it off
+/// the app writes no launcher (and removes one left from before) and passes
+/// no variable. The app reads the setting as the backend does
+/// (`app/services/experimental.py`): `PSYNEUVIEW_ASSISTANT_EXPERIMENTAL` in
+/// the backend's environment wins, else `experimental.assistant` in the
+/// settings file must be exactly `true`. Like the backend's routes, turning
+/// it on takes effect at the next start.
 enum McpLauncher {
 
     /// What the backend reads (PsyNeuView `mcp_link.LAUNCHER_ENV`).
     static let variable = "PSYNEUVIEW_MCP_LAUNCHER"
+
+    /// The backend's override of the experimental assistant setting
+    /// (PsyNeuView `experimental.ENV`).
+    static let assistantVariable = "PSYNEUVIEW_ASSISTANT_EXPERIMENTAL"
 
     static let folderName = "bin"
     static let fileName = "psyneuview-mcp"
@@ -69,6 +82,47 @@ enum McpLauncher {
     /// The fixed path for an identity: the test app's is its own.
     static func path(identity: AppIdentity) -> URL {
         path(supportDirectory: identity.supportDirectory())
+    }
+
+    // MARK: Whether the assistant is on
+
+    /// Whether the experimental assistant is on, as the backend started with
+    /// `environment` will see it: the variable when it says on or off, else
+    /// `experimental.assistant` in the settings file must be exactly `true`.
+    /// The settings file is `PSYNEUVIEW_CONFIG_FILE` when that is set (as the
+    /// backend's `app_config_path`), else `defaultConfigFile`. A missing or
+    /// unreadable file means off.
+    static func assistantOn(environment: [String: String], defaultConfigFile: URL) -> Bool {
+        let raw = (environment[assistantVariable] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["1", "on", "true", "yes"].contains(raw) { return true }
+        if ["0", "off", "false", "no"].contains(raw) { return false }
+        let override = (environment["PSYNEUVIEW_CONFIG_FILE"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let configFile = override.isEmpty
+            ? defaultConfigFile
+            : URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        guard let data = try? Data(contentsOf: configFile),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let section = config["experimental"] as? [String: Any],
+              let value = section["assistant"] as? NSNumber,
+              // JSON `1` is an NSNumber too; the backend wants exactly `true`.
+              CFGetTypeID(value) == CFBooleanGetTypeID()
+        else { return false }
+        return value.boolValue
+    }
+
+    /// The launcher while the assistant is on (`install`); with it off, any
+    /// launcher removed and nil, so nothing names the assistant's command.
+    @discardableResult
+    static func update(
+        repoPath: URL, supportDirectory: URL, assistantOn: Bool, fileManager fm: FileManager = .default
+    ) throws -> URL? {
+        guard assistantOn else {
+            try remove(supportDirectory: supportDirectory)
+            return nil
+        }
+        return try install(repoPath: repoPath, supportDirectory: supportDirectory, fileManager: fm)
     }
 
     // MARK: The script

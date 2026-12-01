@@ -214,6 +214,70 @@ final class McpLauncherTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: launcher.path))
     }
 
+    // MARK: Only while the experimental assistant is on (PsyNeuView#200)
+
+    private func settings(_ json: String) throws -> URL {
+        let file = root.appendingPathComponent("psyneuview-\(UUID().uuidString).json")
+        try Data(json.utf8).write(to: file)
+        return file
+    }
+
+    func testTheAssistantIsOffByDefault() throws {
+        let missing = root.appendingPathComponent("no-such-settings.json")
+        XCTAssertFalse(McpLauncher.assistantOn(environment: [:], defaultConfigFile: missing))
+        XCTAssertFalse(McpLauncher.assistantOn(environment: [:], defaultConfigFile: try settings("{}")))
+        XCTAssertFalse(McpLauncher.assistantOn(environment: [:], defaultConfigFile: try settings("not json")))
+        XCTAssertFalse(McpLauncher.assistantOn(
+            environment: [:], defaultConfigFile: try settings(#"{"experimental": {"assistant": false}}"#)))
+    }
+
+    /// As the backend: on only for exactly `true`, not `1` or `"true"`.
+    func testTheSettingMustBeExactlyTrue() throws {
+        XCTAssertTrue(McpLauncher.assistantOn(
+            environment: [:], defaultConfigFile: try settings(#"{"experimental": {"assistant": true}}"#)))
+        XCTAssertFalse(McpLauncher.assistantOn(
+            environment: [:], defaultConfigFile: try settings(#"{"experimental": {"assistant": 1}}"#)))
+        XCTAssertFalse(McpLauncher.assistantOn(
+            environment: [:], defaultConfigFile: try settings(#"{"experimental": {"assistant": "true"}}"#)))
+        XCTAssertFalse(McpLauncher.assistantOn(
+            environment: [:], defaultConfigFile: try settings(#"{"experimental": true}"#)))
+    }
+
+    func testTheEnvironmentWinsEitherWay() throws {
+        let on = try settings(#"{"experimental": {"assistant": true}}"#)
+        let off = try settings("{}")
+        for value in ["1", "on", "TRUE", " yes "] {
+            XCTAssertTrue(McpLauncher.assistantOn(
+                environment: [McpLauncher.assistantVariable: value], defaultConfigFile: off), value)
+        }
+        for value in ["0", "off", "false", "no"] {
+            XCTAssertFalse(McpLauncher.assistantOn(
+                environment: [McpLauncher.assistantVariable: value], defaultConfigFile: on), value)
+        }
+        // Anything else is no say: the file decides.
+        XCTAssertTrue(McpLauncher.assistantOn(
+            environment: [McpLauncher.assistantVariable: "maybe"], defaultConfigFile: on))
+    }
+
+    /// The backend's own settings file is the one read, when it is named.
+    func testTheBackendsSettingsFileIsTheOneRead() throws {
+        let on = try settings(#"{"experimental": {"assistant": true}}"#)
+        let off = try settings("{}")
+        XCTAssertTrue(McpLauncher.assistantOn(
+            environment: ["PSYNEUVIEW_CONFIG_FILE": on.path], defaultConfigFile: off))
+        XCTAssertFalse(McpLauncher.assistantOn(
+            environment: ["PSYNEUVIEW_CONFIG_FILE": off.path], defaultConfigFile: on))
+    }
+
+    func testOffWritesNoLauncherAndRemovesAnOldOne() throws {
+        let repo = try tree("new")
+        let launcher = try XCTUnwrap(McpLauncher.update(repoPath: repo, supportDirectory: support, assistantOn: true))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: launcher.path))
+        XCTAssertNil(try McpLauncher.update(repoPath: repo, supportDirectory: support, assistantOn: false))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: launcher.path))
+        XCTAssertEqual(McpLauncher.backendVariables(launcher: nil), [:])
+    }
+
     func testRemoveIsQuietWhenThereIsNothing() throws {
         XCTAssertNoThrow(try McpLauncher.remove(supportDirectory: support))
     }
