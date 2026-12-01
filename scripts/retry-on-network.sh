@@ -40,6 +40,10 @@ MARKERS=(
   "HTTP status server error (50"
   "TLS handshake timeout"
   "SSL_ERROR_SYSCALL"
+  # npm, which builds the bundled PsyNeuView's page.
+  "ETIMEDOUT"
+  "ECONNRESET"
+  "EAI_AGAIN"
 )
 
 # Whether the log at $1 shows a network failure.
