@@ -17,6 +17,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      # PsyNeuLink has branches whose names differ only in case; git 2.52+
+      # on a Mac refuses to fetch them all with its default ref storage. uv
+      # fetches every branch when it can't look a commit up through GitHub's
+      # API, so the PsyNeuLink installs below set reftable first (as the
+      # release does).
+      - name: Let git store branch names that differ only in case
+        run: |
+          git --version
+          git config --global init.defaultRefFormat reftable
       - name: swift build (release config)
         run: swift build -c release
       - name: swift test

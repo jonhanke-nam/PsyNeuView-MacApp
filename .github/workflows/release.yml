@@ -136,6 +136,28 @@ jobs:
             release-uv-${{ runner.os }}-${{ hashFiles('scripts/psyneuview-pin.conf', 'scripts/uv-runtime.conf', 'scripts/python-runtime.conf') }}-
             release-uv-${{ runner.os }}-
 
+      # PsyNeuLink has branches whose names differ only in case
+      # (models/EGO/testing and models/ego/testing). When uv can't look the
+      # pinned commit up through GitHub's API it fetches every branch, and
+      # git 2.52+ on a Mac's case-insensitive disk refuses those names with
+      # its default ("files") ref storage, which fails the install. This
+      # failed PsyNeuView's macOS CI on 2026-12-01 (runner git 2.56.1).
+      # "reftable" storage holds both: new repos (uv makes its copy with a
+      # plain `git init`) take it from this default, and copies restored from
+      # the cache are converted, or dropped for uv to fetch again if they
+      # can't be. Needs git 2.45+.
+      - name: Let git store branch names that differ only in case
+        run: |
+          set -euo pipefail
+          git --version
+          git config --global init.defaultRefFormat reftable
+          for db in "${UV_CACHE_DIR}"/git-v0/db/*/; do
+            [ -d "$db" ] || continue
+            [ "$(git -C "$db" rev-parse --show-ref-format 2>/dev/null)" = reftable ] && continue
+            git -C "$db" refs migrate --ref-format=reftable \
+              || { echo "::notice::dropping uv's cached copy ${db} (couldn't convert it)"; rm -rf "$db"; }
+          done
+
       # The first-launch breakdown says whether its downloads were cached, so a
       # warm run isn't read as a faster cold one (#215).
       - name: Note whether uv's cache was warm
