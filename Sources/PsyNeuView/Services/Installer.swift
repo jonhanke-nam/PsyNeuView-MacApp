@@ -661,8 +661,10 @@ final class Installer {
     }
 
     /// After a uv run failed: if it was the network, run the same command
-    /// again from the cache alone (#57). Returns the exit code of the last
-    /// run; sets `failedForWantOfNetwork` when the cache wasn't enough either.
+    /// again from the cache alone (#57), and if the cache wasn't enough, online
+    /// again after a short wait, a couple of times (#96): a blip shouldn't end
+    /// a first launch with "Try Again". Returns the exit code of the last run;
+    /// sets `failedForWantOfNetwork` when the network never came back.
     private func retryOfflineIfNetwork(
         exitCode: Int32,
         uvPath: String,
@@ -675,7 +677,7 @@ final class Installer {
         guard exitCode != 0, PsyNeuLinkInstall.isNetworkFailure(runOutput) else { return exitCode }
         appendOutput("The internet couldn't be reached — trying again with what's already downloaded.\n")
         beginTimeline(label: label + " (offline)", id: id + "-offline")
-        let offlineExit = await Shell.runStreaming(
+        var lastExit = await Shell.runStreaming(
             uvPath,
             arguments: PsyNeuLinkInstall.offline(arguments),
             currentDirectory: backendDir,
@@ -683,11 +685,28 @@ final class Installer {
             onOutput: streamToLog()
         )
         endTimeline()
-        if offlineExit != 0 {
-            failedForWantOfNetwork = true
-            appendOutput(PsyNeuLinkInstall.offlineMessage + "\n")
+        if lastExit == 0 { return 0 }
+
+        for (index, delay) in PsyNeuLinkInstall.networkRetryDelays.enumerated() {
+            appendOutput(PsyNeuLinkInstall.retryNotice(delay: delay, attempt: index + 1) + "\n")
+            try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            beginTimeline(label: label + " (try \(index + 2))", id: id + "-retry\(index + 1)")
+            lastExit = await Shell.runStreaming(
+                uvPath,
+                arguments: arguments,
+                currentDirectory: backendDir,
+                environment: environment,
+                onOutput: streamToLog()
+            )
+            endTimeline()
+            if lastExit == 0 { return 0 }
+            // The network is back and something else went wrong: that is the
+            // caller's to handle (pip gets a turn), not a reason to wait more.
+            if !PsyNeuLinkInstall.isNetworkFailure(runOutput) { return lastExit }
         }
-        return offlineExit
+        failedForWantOfNetwork = true
+        appendOutput(PsyNeuLinkInstall.offlineMessage + "\n")
+        return lastExit
     }
 
     /// pip and uv write in chunks; a phase marker can arrive split across two.
