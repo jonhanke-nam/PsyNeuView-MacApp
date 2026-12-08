@@ -282,4 +282,23 @@ final class AppOnlySchedulerTests: XCTestCase {
         XCTAssertThrowsError(try observer.updater(updater, mayPerform: .updatesInBackground))
         XCTAssertNoThrow(try observer.updater(updater, mayPerform: .updates))
     }
+
+    /// PsyNeuView's Connect to GitHub off (PsyNeuView#639): no automatic
+    /// check, whatever "Check for updates automatically" says; on again, the
+    /// switch applies as before.
+    func testNoCheckWhileGitHubIsOff() {
+        XCTAssertEqual(
+            AppUpdateWatch.launchCheck(
+                updatesEnabled: true, automaticChecks: true, autoInstall: true, githubConnection: false),
+            .none)
+        XCTAssertEqual(
+            AppUpdateWatch.launchCheck(
+                updatesEnabled: true, automaticChecks: true, autoInstall: false, githubConnection: false),
+            .none)
+        XCTAssertEqual(
+            AppUpdateWatch.launchCheck(
+                updatesEnabled: true, automaticChecks: true, autoInstall: true, githubConnection: true),
+            .background)
+        XCTAssertTrue(AppUpdateWatch.githubOffMessage.contains("Settings ▸ General ▸ GitHub ▸ Connect to GitHub"))
+    }
 }
