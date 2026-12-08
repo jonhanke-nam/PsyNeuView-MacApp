@@ -11,6 +11,9 @@ final class AppSettingsHost: SettingsBridgeHost {
     /// The App menu shows or hides its developer item as soon as the mode
     /// changes (#214).
     var onDeveloperModeChanged: ((Bool) -> Void)?
+    /// Connect to GitHub changed (PsyNeuView#639): the app delegate logs it
+    /// and, turned on, looks for an app update if its checks are on.
+    var onGitHubConnectionChanged: ((Bool) -> Void)?
     /// Asks Sparkle again, quietly, so turning release candidates on or off
     /// shows (or clears) a waiting candidate without waiting for the next
     /// scheduled check.
@@ -80,6 +83,14 @@ final class AppSettingsHost: SettingsBridgeHost {
     func setDeveloperMode(_ on: Bool) {
         preferences.developerMode = on
         onDeveloperModeChanged?(on)
+    }
+
+    var githubConnection: Bool { preferences.githubConnection }
+
+    func setGitHubConnection(_ on: Bool) {
+        guard preferences.githubConnection != on else { return }
+        preferences.githubConnection = on
+        onGitHubConnectionChanged?(on)
     }
 
     var receiveReleaseCandidates: Bool { preferences.receiveReleaseCandidates }

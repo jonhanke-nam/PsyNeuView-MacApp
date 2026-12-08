@@ -11,6 +11,9 @@ protocol SettingsBridgeHost: AnyObject {
     /// Nil when done, or why macOS refused.
     func setLaunchAtLogin(_ on: Bool) -> String?
     func setDeveloperMode(_ on: Bool)
+    /// The app's copy of PsyNeuView's Connect to GitHub (PsyNeuView#639).
+    var githubConnection: Bool { get }
+    func setGitHubConnection(_ on: Bool)
     /// Whether the app update notice also offers release candidates.
     var receiveReleaseCandidates: Bool { get }
     func setReceiveReleaseCandidates(_ on: Bool)
@@ -96,6 +99,12 @@ protocol SettingsBridgeHost: AnyObject {
 ///         (Restart now: installs the downloaded update and relaunches; #79)
 ///     { op: "dismissJustUpdated" }                   -> Snapshot
 ///         (hides "Updated to X" in every window; #79)
+///     { op: "set", key: "githubConnection", value: boolean } -> Snapshot
+///         (the app's copy of PsyNeuView's Settings ▸ General ▸ GitHub ▸
+///          Connect to GitHub; the backend keeps the setting and the page
+///          hands it over when it loads it and when it changes. Off, the app
+///          makes no update checks and no checkout pull or fetch;
+///          PsyNeuView#639)
 ///     { op: "syncPnlSource" }                        -> Snapshot
 ///         (re-reads the PsyNeuLink installed in the running environment and
 ///          makes the app's record match; the page calls it after a switch
@@ -106,6 +115,7 @@ protocol SettingsBridgeHost: AnyObject {
 ///                  developerMode, receiveReleaseCandidates, reportSendWith, reportSendTo,
 ///                  reportSendToDefault, appUpdate, pnlRecord,
 ///                  autoInstallUpdates?, checkForUpdates?, autoInstallOffer,
+///                  githubConnection,
 ///                  lastUpdateCheck, justUpdated }
 ///         autoInstallUpdates: absent when the app can't update itself (#79)
 ///         checkForUpdates: absent when the app can't update itself, or is
@@ -162,7 +172,11 @@ enum SettingsBridge {
     /// own storage doesn't survive a relaunch inside the app (each launch
     /// serves the page from a new port, so a new origin), and because the app
     /// needs it before the page loads (the backend's `--reload`).
-    static let pageOwnedKeys = ["developerMode"]
+    /// Connect to GitHub (PsyNeuView#639) is the same kind: its one control is
+    /// PsyNeuView's General ▸ GitHub, the backend keeps it, and the app keeps
+    /// a copy because its update checks and a checkout's pull at launch come
+    /// before the page.
+    static let pageOwnedKeys = ["developerMode", "githubConnection"]
 
     static let changedEvent = "pnv:mac-settings-changed"
     static let openSettingsEvent = "pnv:open-settings"
@@ -244,6 +258,8 @@ enum SettingsBridge {
                 if let why = host.setLaunchAtLogin(value) { return fail(why) }
             case "developerMode":
                 host.setDeveloperMode(value)
+            case "githubConnection":
+                host.setGitHubConnection(value)
             case "receiveReleaseCandidates":
                 host.setReceiveReleaseCandidates(value)
             case "autoInstallUpdates":
@@ -331,6 +347,7 @@ enum SettingsBridge {
             "autoRestart": host.autoRestart,
             "launchAtLogin": host.launchAtLogin,
             "developerMode": host.developerMode,
+            "githubConnection": host.githubConnection,
             "receiveReleaseCandidates": host.receiveReleaseCandidates,
             "reportSendWith": host.reportSendWith,
             "reportSendTo": host.reportSendTo,
