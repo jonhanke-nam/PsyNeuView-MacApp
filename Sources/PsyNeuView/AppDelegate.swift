@@ -155,6 +155,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pagePreferences = PagePreferencesStore()
         settingsHost.onAutoRestartChanged = { [weak self] on in self?.processManager.autoRestart = on }
         settingsHost.onDeveloperModeChanged = { [weak self] _ in self?.refreshCodeUpdateVisibility() }
+        // PsyNeuView's Connect to GitHub (PsyNeuView#639): logged, and turned
+        // on again, the app looks for an update if its own checks are on.
+        settingsHost.onGitHubConnectionChanged = { [weak self] on in
+            guard let self else { return }
+            self.logCollector.add("Connect to GitHub: \(on ? "on" : "off").", source: .system)
+            if on, AppIdentity.current.updatesEnabled { self.runUpdateCheck(reason: "GitHub turned on") }
+        }
         settingsHost.onSwitchInstall = { [weak self] decision in self?.switchInstall(decision) }
         appUpdateObserver.receiveCandidates = { [weak self] in
             self?.preferences.receiveReleaseCandidates ?? false
@@ -466,8 +473,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // and under the same word they read as one offer, which is how an
         // afternoon went into "the update menu doesn't update". Each says what
         // it is at, filled in when the menu opens. (#167)
-        let appUpdateItem = NSMenuItem(title: UpdateMenuTitles.appUpdateBase, action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)), keyEquivalent: "")
-        appUpdateItem.target = sparkleUpdater
+        // Through the app, not straight to Sparkle: with PsyNeuView's Connect
+        // to GitHub off it says so instead of asking GitHub (PsyNeuView#639).
+        let appUpdateItem = NSMenuItem(title: UpdateMenuTitles.appUpdateBase, action: #selector(checkForAppUpdates), keyEquivalent: "")
+        appUpdateItem.target = self
         // The test app has no updates (#209): the item stays, greyed out and
         // saying so, rather than vanishing and leaving the tester to wonder.
         if !AppIdentity.current.updatesEnabled {
@@ -715,7 +724,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let check = AppUpdateWatch.launchCheck(
             updatesEnabled: AppIdentity.current.updatesEnabled,
             automaticChecks: appChecksForUpdates,
-            autoInstall: updater.automaticallyDownloadsUpdates)
+            autoInstall: updater.automaticallyDownloadsUpdates,
+            githubConnection: preferences.githubConnection)
+        if appChecksForUpdates, !preferences.githubConnection {
+            logCollector.add("Not checking for an app update (\(reason)): GitHub is turned off.", source: .system)
+            return
+        }
         // A check the person started may already be running, and an update
         // already downloaded needs no new check.
         guard check != .none, !updater.sessionInProgress, settingsHost.installNow == nil else { return }
@@ -1143,6 +1157,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menuItem.action == #selector(checkForUpdates) else { return true }
         guard let repoPath = preferences.repoPath else { return false }
         return Updater.tracksUpdatesWithGit(repoPath: repoPath)
+    }
+
+    /// Check for App Updates… (App menu). With PsyNeuView's Connect to GitHub
+    /// off (PsyNeuView#639) nothing is asked of GitHub: an alert says so and
+    /// offers Settings, where the switch is.
+    @objc func checkForAppUpdates() {
+        guard preferences.githubConnection else {
+            let alert = NSAlert()
+            alert.messageText = "GitHub is turned off"
+            alert.informativeText = "App updates come from GitHub, so PsyNeuView didn't check. "
+                + AppUpdateWatch.githubOffMessage
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn { showSettings() }
+            return
+        }
+        sparkleUpdater.checkForUpdates(nil)
     }
 
     @objc func checkForUpdates() {
