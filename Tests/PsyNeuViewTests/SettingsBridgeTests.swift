@@ -27,6 +27,8 @@ final class SettingsBridgeTests: XCTestCase {
             return nil
         }
         func setDeveloperMode(_ on: Bool) { developerMode = on }
+        var githubConnection = true
+        func setGitHubConnection(_ on: Bool) { githubConnection = on }
         var receiveReleaseCandidates = false
         func setReceiveReleaseCandidates(_ on: Bool) { receiveReleaseCandidates = on }
         func setReportSendWith(_ route: String) { reportSendWith = route }
@@ -98,6 +100,20 @@ final class SettingsBridgeTests: XCTestCase {
         XCTAssertEqual(install["includedVersion"] as? String, "0.5.8")
         XCTAssertEqual(install["running"] as? String, "PsyNeuView 0.5.8, included with this app")
         XCTAssertEqual(install["recentCheckouts"] as? [String], ["/code/PsyNeuView"])
+    }
+
+    /// PsyNeuView's Connect to GitHub (PsyNeuView#639): the page hands the
+    /// backend's value to the app, which reports its copy back.
+    func testGitHubConnectionIsThePagesToSet() throws {
+        let host = FakeHost()
+        let before = try XCTUnwrap(reply(SettingsBridge.handle(["op": "get"], host: host)))
+        XCTAssertEqual(before["githubConnection"] as? Bool, true)
+        let after = try XCTUnwrap(reply(SettingsBridge.handle(
+            ["op": "set", "key": "githubConnection", "value": false], host: host)))
+        XCTAssertFalse(host.githubConnection)
+        XCTAssertEqual(after["githubConnection"] as? Bool, false)
+        XCTAssertTrue(SettingsBridge.pageOwnedKeys.contains("githubConnection"))
+        XCTAssertFalse(SettingsBridge.macAppKeys.contains("githubConnection"))
     }
 
     func testACheckoutInUseIsNamed() throws {

@@ -97,7 +97,12 @@ final class Updater {
 
     /// List available remote branches for the PsyNeuView repo.
     func listBranches(repoPath: URL) async -> [String] {
-        _ = try? await Shell.run("git", arguments: ["fetch", "--all"], currentDirectory: repoPath)
+        // GitHub off (PsyNeuView#639): the branches as last fetched.
+        if preferences.githubConnection {
+            _ = try? await Shell.run("git", arguments: ["fetch", "--all"], currentDirectory: repoPath)
+        } else {
+            log("GitHub is turned off, so the branch list is as last fetched.")
+        }
         let result = try? await Shell.run(
             "git", arguments: ["branch", "-r", "--format=%(refname:short)"],
             currentDirectory: repoPath
@@ -194,6 +199,8 @@ final class Updater {
     /// copy of the branch it is on). Read-only: it used to check out the
     /// remembered branch first, which made a self-check switch branches (#214).
     func checkForUpdates(repoPath: URL) async -> Bool {
+        // GitHub off (PsyNeuView#639): nothing is fetched, so nothing is known.
+        guard preferences.githubConnection else { return false }
         let state = await pullState(repoPath: repoPath)
         return state.fetched && state.behind > 0
     }
@@ -263,7 +270,16 @@ final class Updater {
         case failed
     }
 
+    /// What the start-up checklist says for a pull skipped while GitHub is
+    /// off (PsyNeuView#639).
+    nonisolated static let githubOffSkipReason = "GitHub is turned off"
+
     func upgradePsyNeuLinkOutcome(repoPath: URL) async -> UpgradeOutcome {
+        // GitHub off (PsyNeuView#639): no ls-remote, no reinstall from GitHub.
+        guard preferences.githubConnection else {
+            log("Not refreshing PsyNeuLink: \(AppUpdateWatch.githubOffMessage)")
+            return .failed
+        }
         // What is installed is the backend's to report, not ours to remember.
         // This used to read the app's stored preference, which meant a source
         // chosen through the gear icon was reinstalled away at the next update
@@ -709,6 +725,14 @@ final class Updater {
     private func pullCheckout(repoPath: URL, progress: InstallProgress?,
                               adoptNewHistory: Bool = false) async -> PullOutcome {
         progress?.begin(.pullCheckout)
+
+        // PsyNeuView's Connect to GitHub off (PsyNeuView#639): nothing is
+        // fetched or pulled, and the checklist says why.
+        if !preferences.githubConnection {
+            log("Not pulling the checkout: \(AppUpdateWatch.githubOffMessage)")
+            progress?.skip(.pullCheckout, reason: Self.githubOffSkipReason)
+            return PullOutcome(pulled: false, previousHead: nil)
+        }
 
         // Record where we are first. A fast-forward routinely advances
         // several commits, and the refresh decisions have to look at all of

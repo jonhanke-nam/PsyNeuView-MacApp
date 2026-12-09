@@ -220,10 +220,22 @@ enum AppUpdateWatch {
     /// show Sparkle's own alert; the information-only check lets the page's
     /// quiet notice say an update is there instead. Someone who turned update
     /// checks off gets none (#81).
-    static func launchCheck(updatesEnabled: Bool, automaticChecks: Bool, autoInstall: Bool = true) -> LaunchCheck {
-        guard updatesEnabled, automaticChecks else { return .none }
+    ///
+    /// With PsyNeuView's Connect to GitHub off (PsyNeuView#639) there is no
+    /// check at all: the appcast is on GitHub Pages and the update downloads
+    /// from GitHub's releases. "Check for updates automatically" keeps its own
+    /// value and applies again when GitHub is turned back on.
+    static func launchCheck(
+        updatesEnabled: Bool, automaticChecks: Bool, autoInstall: Bool = true, githubConnection: Bool = true
+    ) -> LaunchCheck {
+        guard updatesEnabled, automaticChecks, githubConnection else { return .none }
         return autoInstall ? .background : .informationOnly
     }
+
+    /// What the log and the App menu's update item say while GitHub is off
+    /// (PsyNeuView#639), in PsyNeuView's words.
+    static let githubOffMessage =
+        "GitHub is turned off. To use it, turn on Settings ▸ General ▸ GitHub ▸ Connect to GitHub."
 
     /// The version this app is.
     static var runningVersion: String {

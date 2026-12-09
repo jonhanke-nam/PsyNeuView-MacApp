@@ -97,6 +97,7 @@ final class Preferences {
     private static let autoRestartKey = "autoRestart"
     private static let launchAtLoginKey = "launchAtLogin"
     private static let developerModeKey = "developerMode"
+    private static let githubConnectionKey = "githubConnection"
     private static let receiveReleaseCandidatesKey = "receiveReleaseCandidates"
     private static let useBundledAppKey = "useBundledApp"
     private static let branchKey = "branch"
@@ -139,6 +140,15 @@ final class Preferences {
     }
 
     var developerMode: Bool {
+        didSet { save() }
+    }
+    /// The app's copy of PsyNeuView's Settings ▸ General ▸ GitHub ▸ Connect to
+    /// GitHub (PsyNeuView#639). The backend keeps the setting; the page hands
+    /// it over through the settings bridge, and the app keeps it because it
+    /// acts on it before the page loads. On by default, as in PsyNeuView.
+    /// Off: no app update checks, no pull or fetch of a checkout, no
+    /// PsyNeuLink refresh from GitHub.
+    var githubConnection: Bool {
         didSet { save() }
     }
     /// Offer release candidates through the normal app update notice
@@ -278,6 +288,7 @@ final class Preferences {
         self.autoRestart = defaults.bool(forKey: Self.autoRestartKey)
         self.launchAtLogin = defaults.bool(forKey: Self.launchAtLoginKey)
         self.developerMode = defaults.bool(forKey: Self.developerModeKey)
+        self.githubConnection = defaults.object(forKey: Self.githubConnectionKey) as? Bool ?? true
         self.receiveReleaseCandidates = defaults.bool(forKey: Self.receiveReleaseCandidatesKey)
         self.autoInstallAsked = defaults.bool(forKey: Self.autoInstallAskedKey)
         self.lastRunAppVersion = defaults.string(forKey: Self.lastRunAppVersionKey) ?? ""
@@ -306,6 +317,7 @@ final class Preferences {
         defaults.set(autoRestart, forKey: Self.autoRestartKey)
         defaults.set(launchAtLogin, forKey: Self.launchAtLoginKey)
         defaults.set(developerMode, forKey: Self.developerModeKey)
+        defaults.set(githubConnection, forKey: Self.githubConnectionKey)
         defaults.set(receiveReleaseCandidates, forKey: Self.receiveReleaseCandidatesKey)
         defaults.set(autoInstallAsked, forKey: Self.autoInstallAskedKey)
         defaults.set(lastRunAppVersion, forKey: Self.lastRunAppVersionKey)
