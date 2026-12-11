@@ -61,6 +61,20 @@ protocol SettingsBridgeHost: AnyObject {
     /// bridge's `justUpdated` value, or NSNull once dismissed or when none.
     func justUpdated() -> Any
     func dismissJustUpdated()
+    /// Why an action can't run now (no backend, no checkout, GitHub off, an
+    /// app that can't update itself), or nil when it can (#121). Checked
+    /// before the reply, so the page can say why.
+    func refusal(for action: SettingsBridge.Action) -> String?
+    /// Run an action, exactly as its native menu item does (#121). Called
+    /// after the reply is on its way: some actions close the window.
+    func perform(_ action: SettingsBridge.Action)
+    /// The native About's lines, for Settings ▸ About's Copy versions (#121).
+    func versionReportLines() -> [String]
+    /// The same report's parts as values (`VersionReport.aboutDetails`).
+    func versionReportDetails() -> [String: Any]
+    /// "Startup: usually 6.1 s on this Mac", from the startup-times log
+    /// (#117/#118), or nil before any start finished (#121).
+    func startupTimesSummary() -> String?
 }
 
 /// The `pnvSettings` bridge between PsyNeuView's Settings and the app (#200).
@@ -110,13 +124,43 @@ protocol SettingsBridgeHost: AnyObject {
 ///          makes the app's record match; the page calls it after a switch
 ///          made through the backend; #9)
 ///
+///     { op: <Action> }                               -> { op, started: true }
+///         (#121; runs what the native menu item runs, after the reply.
+///          Rejects with the reason when it can't run now, or when a
+///          developer action is asked for outside developer mode.)
+///         Action: "checkNow"           App menu ▸ Check for App Updates…
+///                 "restartPsyNeuView"  Services ▸ Restart (the page reloads
+///                                      with the new server; save first)
+///                 "openLogs"           Development ▸ View Logs
+///                 "startReport"        Help ▸ Report a Problem…
+///                 "runSetupWizard"     Development ▸ Setup Wizard…
+///         Developer mode only:
+///                 "switchBranch"       Development ▸ Switch Branch…
+///                 "pullCheckout"       App menu ▸ Update PsyNeuView checkout…
+///                 "runSelfCheck"       Development ▸ Run Self-Check…
+///                 "openAPIDocs"        Development ▸ Open API Docs
+///                 "copyBackendURL"     Development ▸ Copy Backend URL
+///                 "revealRepo"         Development ▸ Reveal Repo in Finder
+///                 "openRepoInEditor"   Development ▸ Open Repo in Editor
+///                 "copyDiagnostics"    Development ▸ Copy Diagnostics
+///     { op: "versionReport" }        -> { text, lines, details }
+///         (the native About's text, for Copy versions; details: testBuild
+///          (bundle id) | null, buildCommit | null, otherPsyNeuLinkSources,
+///          runningFrom | null, dataFolder | null, settingsDomain; #121)
+///     { op: "startupTimesSummary" }  -> { summary: string | null }
+///         ("Startup: usually 6.1 s on this Mac"; null before any start
+///          finished; #118, #121)
+///
 ///     Snapshot = { install: { running, choice, checkoutPath, includedVersion,
 ///                             recentCheckouts }, autoRestart, launchAtLogin,
 ///                  developerMode, receiveReleaseCandidates, reportSendWith, reportSendTo,
 ///                  reportSendToDefault, appUpdate, pnlRecord,
 ///                  autoInstallUpdates?, checkForUpdates?, autoInstallOffer,
 ///                  githubConnection,
-///                  lastUpdateCheck, justUpdated }
+///                  lastUpdateCheck, justUpdated, actions }
+///         actions: the action ops this app answers (#121), so the page
+///           shows a control only when the app can do it; absent from apps
+///           before it, which the page treats as none
 ///         autoInstallUpdates: absent when the app can't update itself (#79)
 ///         checkForUpdates: absent when the app can't update itself, or is
 ///           older than #83
@@ -141,7 +185,13 @@ protocol SettingsBridgeHost: AnyObject {
 ///   `pnv:mac-settings-changed` (detail: Snapshot) after any change, so every
 ///   open window shows the same values — including when Sparkle finds an app
 ///   update (#6); `pnv:open-settings` for ⌘,; `pnv:open-shortcuts` for
-///   Help ▸ Keyboard Shortcuts (PsyNeuView#292); `pnv:app-update-ready`
+///   Help ▸ Keyboard Shortcuts (PsyNeuView#292); `pnv:open-about` for
+///   PsyNeuView ▸ About PsyNeuView, whenever the server is up (#121; the
+///   page sets `window.__pnvHandlesOpenAbout` so an older page falls back to
+///   the native About); `pnv:restart-psyneuview`, `pnv:restart-engine` and
+///   `pnv:open-tutorials` for the native menus' items that run the page's
+///   commands (PageCommand; flags `__pnvMenuRequests` / `__pnvMenuHandles`);
+///   `pnv:app-update-ready`
 ///   (detail: { version }) when an update has downloaded and installs on
 ///   quit (#79).
 ///
@@ -179,6 +229,60 @@ enum SettingsBridge {
     static let pageOwnedKeys = ["developerMode", "githubConnection"]
 
     static let changedEvent = "pnv:mac-settings-changed"
+    /// PsyNeuView ▸ About PsyNeuView: the page's Settings ▸ About opens, the
+    /// one home for About (PsyNeuView#729, #121).
+    static let openAboutEvent = "pnv:open-about"
+    /// Posted by About PsyNeuView; the object is the window whose page should
+    /// open Settings ▸ About.
+    static let openAboutRequested = Notification.Name("PsyNeuView.openWebAbout")
+    /// Posted when a loaded page didn't take About (a PsyNeuView from before
+    /// it): the native About window opens instead.
+    static let aboutUnhandled = Notification.Name("PsyNeuView.webAboutUnhandled")
+
+    /// Native menu items that run the page's own commands (PsyNeuView#729):
+    /// the PsyNeuView menu's Restart PsyNeuView (the page asks about unsaved
+    /// changes first, then calls `restartPsyNeuView`) and Restart Model
+    /// Engine, and Tutorials and Walkthroughs in the Help and Tutorials menus.
+    /// Each is a window event the page listens for (its
+    /// `utils/macMenuCommands.ts`), delivered like ⌘,.
+    enum PageCommand: String, CaseIterable, Sendable {
+        case restartPsyNeuView = "pnv:restart-psyneuview"
+        case restartEngine = "pnv:restart-engine"
+        case openTutorials = "pnv:open-tutorials"
+    }
+
+    /// Posted by a menu item for a page command; the object is the window,
+    /// userInfo["command"] the PageCommand's raw value.
+    static let pageCommandRequested = Notification.Name("PsyNeuView.pageCommand")
+    /// Posted when a loaded page didn't take a page command (a PsyNeuView from
+    /// before it); userInfo["command"]. The app does the native thing instead.
+    static let pageCommandUnhandled = Notification.Name("PsyNeuView.pageCommandUnhandled")
+
+    /// Sets the request flag, sends the event, and evaluates to whether the
+    /// page handles it (`__pnvMenuHandles`), so an older page is noticed.
+    static func pageCommandScript(_ command: PageCommand) -> String {
+        let name = quoted(command.rawValue)
+        return "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\(name)] = true; "
+            + eventScript(command.rawValue)
+            + " !!(window.__pnvMenuHandles || {})[\(name)];"
+    }
+
+    /// Where About PsyNeuView, or a page command, goes.
+    enum AboutRoute: Equatable {
+        /// Settings ▸ About in this open window.
+        case page
+        /// Open the app window first; About opens once its page has loaded.
+        case newWindow
+        /// The native About window: the server isn't running, so there is no page.
+        case native
+    }
+
+    /// One home for About (#121): the page's, whenever the server is up; the
+    /// native window only as the fallback when it isn't.
+    static func aboutRoute(serverRunning: Bool, hasAppWindow: Bool) -> AboutRoute {
+        guard serverRunning else { return .native }
+        return hasAppWindow ? .page : .newWindow
+    }
     static let openSettingsEvent = "pnv:open-settings"
     /// Help ▸ Keyboard Shortcuts: the page's own reference opens (PsyNeuView#292).
     static let openShortcutsEvent = "pnv:open-shortcuts"
@@ -203,6 +307,88 @@ enum SettingsBridge {
         var includedReleasedAt: Date? = nil
     }
 
+    /// What the page can ask the app to do (#121): each one is a native menu
+    /// item, run the same way the menu runs it.
+    enum Action: String, CaseIterable, Sendable {
+        case checkNow, restartPsyNeuView, openLogs, startReport, runSetupWizard
+        case switchBranch, pullCheckout, runSelfCheck, openAPIDocs, copyBackendURL
+        case revealRepo, openRepoInEditor, copyDiagnostics
+
+        /// Gated like their menu items, which only developer mode shows.
+        var developerOnly: Bool {
+            switch self {
+            case .checkNow, .restartPsyNeuView, .openLogs, .startReport, .runSetupWizard:
+                return false
+            case .switchBranch, .pullCheckout, .runSelfCheck, .openAPIDocs, .copyBackendURL,
+                 .revealRepo, .openRepoInEditor, .copyDiagnostics:
+                return true
+            }
+        }
+
+        /// The native menu item it stands for, for the log.
+        var menuItem: String {
+            switch self {
+            case .checkNow: return "Check for App Updates…"
+            case .restartPsyNeuView: return "Restart"
+            case .openLogs: return "View Logs"
+            case .startReport: return "Report a Problem…"
+            case .runSetupWizard: return "Setup Wizard…"
+            case .switchBranch: return "Switch Branch…"
+            case .pullCheckout: return "Update PsyNeuView checkout…"
+            case .runSelfCheck: return "Run Self-Check…"
+            case .openAPIDocs: return "Open API Docs"
+            case .copyBackendURL: return "Copy Backend URL"
+            case .revealRepo: return "Reveal Repo in Finder"
+            case .openRepoInEditor: return "Open Repo in Editor"
+            case .copyDiagnostics: return "Copy Diagnostics"
+            }
+        }
+    }
+
+    /// What decides whether an action can run now (#121), read by the app
+    /// delegate when the page asks.
+    struct ActionFacts: Equatable {
+        var updatesEnabled = true
+        var githubConnection = true
+        /// A PsyNeuView folder is set (setup has run).
+        var hasRepo = true
+        /// It is a git checkout that can be pulled.
+        var tracksGit = true
+        /// It is the PsyNeuView included with the app: no branch to switch.
+        var bundled = false
+        var backendRunning = true
+    }
+
+    /// Why an action can't run now, in words for the page, or nil. The same
+    /// conditions that grey out or hide the native menu items.
+    static func refusal(for action: Action, facts f: ActionFacts) -> String? {
+        switch action {
+        case .checkNow:
+            if !f.updatesEnabled { return "This test build doesn't update itself." }
+            if !f.githubConnection {
+                return "App updates come from GitHub, so PsyNeuView didn't check. " + AppUpdateWatch.githubOffMessage
+            }
+        case .restartPsyNeuView:
+            if !f.hasRepo { return "PsyNeuView isn't set up yet. Run the Setup Wizard first." }
+        case .switchBranch:
+            if !f.hasRepo { return "No PsyNeuView folder is set." }
+            if f.bundled { return "PsyNeuView is included with this app, so there is no branch to switch." }
+        case .pullCheckout:
+            if !f.hasRepo { return "No PsyNeuView folder is set." }
+            if !f.tracksGit {
+                return "PsyNeuView is included with this app, so there is no separate code update. "
+                    + "Use Check now instead."
+            }
+        case .openAPIDocs, .copyBackendURL:
+            if !f.backendRunning { return "The PsyNeuView server isn't running." }
+        case .revealRepo, .openRepoInEditor:
+            if !f.hasRepo { return "No PsyNeuView folder is set." }
+        case .openLogs, .startReport, .runSetupWizard, .runSelfCheck, .copyDiagnostics:
+            break
+        }
+        return nil
+    }
+
     struct Failure: Error, Equatable {
         let message: String
     }
@@ -211,6 +397,8 @@ enum SettingsBridge {
     struct Outcome {
         var reply: Result<[String: Any], Failure>
         var switchTo: InstallSwitch.Decision? = nil
+        /// An action to run once the reply is on its way (#121).
+        var perform: Action? = nil
     }
 
     @MainActor
@@ -302,6 +490,16 @@ enum SettingsBridge {
             host.dismissJustUpdated()
             return Outcome(reply: .success(snapshot(host)))
 
+        case "versionReport":
+            let lines = host.versionReportLines()
+            return Outcome(reply: .success([
+                "text": lines.joined(separator: "\n"), "lines": lines,
+                "details": host.versionReportDetails(),
+            ]))
+
+        case "startupTimesSummary":
+            return Outcome(reply: .success(["summary": host.startupTimesSummary() ?? NSNull()]))
+
         case "checkInstall", "switchInstall":
             guard let choice = choice(from: body) else {
                 return fail("pnvSettings: 'choice' must be \"bundled\" or \"checkout\"")
@@ -317,7 +515,14 @@ enum SettingsBridge {
             return outcome
 
         default:
-            return fail("pnvSettings: unknown op '\(op)'")
+            guard let action = Action(rawValue: op) else {
+                return fail("pnvSettings: unknown op '\(op)'")
+            }
+            if action.developerOnly, !host.developerMode {
+                return fail("pnvSettings: '\(op)' needs developer mode")
+            }
+            if let why = host.refusal(for: action) { return fail(why) }
+            return Outcome(reply: .success(["op": op, "started": true]), perform: action)
         }
     }
 
@@ -357,6 +562,7 @@ enum SettingsBridge {
             "autoInstallOffer": host.autoInstallOffer,
             "lastUpdateCheck": host.lastUpdateCheck.map(AppUpdateWatch.iso8601) ?? NSNull(),
             "justUpdated": host.justUpdated(),
+            "actions": Action.allCases.map(\.rawValue),
         ]
         if let auto = host.autoInstallUpdates { snap["autoInstallUpdates"] = auto }
         if let check = host.checkForUpdates { snap["checkForUpdates"] = check }
@@ -443,6 +649,15 @@ enum SettingsBridge {
     /// page checks it when it mounts, and clears it when it opens Settings.
     static var openSettingsScript: String {
         "window.__pnvOpenSettingsRequested = true; " + eventScript(openSettingsEvent)
+    }
+
+    /// About PsyNeuView (#121). Delivered like ⌘,, and evaluates to whether
+    /// the page handles it: a page that does sets `__pnvHandlesOpenAbout`
+    /// when it mounts, so an older page that ignores the event is noticed and
+    /// the native About opens instead.
+    static var openAboutScript: String {
+        "window.__pnvOpenAboutRequested = true; " + eventScript(openAboutEvent)
+            + " !!window.__pnvHandlesOpenAbout;"
     }
 
     /// Help ▸ Keyboard Shortcuts (PsyNeuView#292). Delivered like ⌘,: the flag

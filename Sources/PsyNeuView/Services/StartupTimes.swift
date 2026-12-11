@@ -155,6 +155,21 @@ enum StartupTimesLog {
         return line
     }
 
+    /// For Settings ▸ About (#121): "Startup: usually 6.1 s on this Mac",
+    /// the median whole start of the kind of start this Mac makes most (a
+    /// plain one, almost always), or nil before any start finished. Only a
+    /// time: nothing here names a file or a person.
+    static func headline(_ records: [StartupRecord]) -> String? {
+        let usual = usual(records)
+        guard let most = usual.max(by: { a, b in
+            a.starts != b.starts ? a.starts < b.starts
+                : (StartContext.allCases.firstIndex(of: a.context) ?? 0)
+                    > (StartContext.allCases.firstIndex(of: b.context) ?? 0)
+        }) else { return nil }
+        let count = most.starts == 1 ? "1 start" : "\(most.starts) starts"
+        return "Startup: usually \(seconds(most.total))\(most.context.usualSuffix) on this Mac (\(count))"
+    }
+
     /// For Report a Problem: the usual times per kind of start, and the last
     /// `recentShown` starts, newest first.
     static func summaryLines(_ records: [StartupRecord], timeZone: TimeZone = .current) -> [String] {

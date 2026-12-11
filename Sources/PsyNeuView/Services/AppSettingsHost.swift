@@ -212,6 +212,44 @@ final class AppSettingsHost: SettingsBridgeHost {
     /// The update is ready to install on quit (#79).
     var readyToInstall: Bool { installNow != nil }
 
+    // MARK: Actions (#121)
+
+    /// Why an action can't run now, decided by the app delegate, which owns
+    /// the services, the checkout and the updater.
+    var actionRefusal: ((SettingsBridge.Action) -> String?)?
+    /// Runs an action through the same method its menu item calls.
+    var onAction: ((SettingsBridge.Action) -> Void)?
+    /// The native About's lines.
+    var readVersionReport: (() -> [String])?
+    /// Lines for the app's log.
+    var log: ((String) -> Void)?
+
+    func refusal(for action: SettingsBridge.Action) -> String? {
+        let why = actionRefusal?(action) ?? (onAction == nil ? "This app can't do that yet." : nil)
+        if let why { log?("Settings asked for \(action.menuItem); not done: \(why)") }
+        return why
+    }
+
+    func perform(_ action: SettingsBridge.Action) {
+        log?("Settings asked for \(action.menuItem).")
+        onAction?(action)
+    }
+
+    func versionReportLines() -> [String] { readVersionReport?() ?? [] }
+
+    func versionReportDetails() -> [String: Any] {
+        VersionReport.aboutDetails(
+            identity: AppIdentity.current,
+            buildCommit: VersionReport.buildCommit(),
+            availableSources: VersionReport.availablePsyNeuLinkSources(),
+            bundlePath: InstallSwitch.abbreviated(Bundle.main.bundlePath),
+            dataFolder: InstallSwitch.abbreviated(BundledPsyNeuView.supportDirectory().path))
+    }
+
+    func startupTimesSummary() -> String? {
+        StartupTimesLog.headline(StartupTimesLog.read())
+    }
+
     func switchInstall(_ decision: InstallSwitch.Decision) {
         onSwitchInstall?(decision)
     }

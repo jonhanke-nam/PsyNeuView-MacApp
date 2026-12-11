@@ -69,6 +69,27 @@ enum VersionReport {
             .sorted()
     }
 
+    /// The parts of About that Settings ▸ About shows as their own rows
+    /// (#121), so the page's About has everything the native one has: the
+    /// test-build marker, the other PsyNeuLink sources, where the app runs
+    /// from and where its data is.
+    static func aboutDetails(
+        identity: AppIdentity,
+        buildCommit: String?,
+        availableSources: [String],
+        bundlePath: String?,
+        dataFolder: String?
+    ) -> [String: Any] {
+        [
+            "testBuild": identity.isTest ? identity.bundleIdentifier : NSNull(),
+            "buildCommit": buildCommit.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull(),
+            "otherPsyNeuLinkSources": availableSources,
+            "runningFrom": bundlePath.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull(),
+            "dataFolder": dataFolder.flatMap { $0.isEmpty ? nil : $0 } ?? NSNull(),
+            "settingsDomain": identity.bundleIdentifier,
+        ]
+    }
+
     /// The lines shown in the About panel, in the order they appear.
     ///
     /// Assembled as a pure function so the wording and the fallbacks are
