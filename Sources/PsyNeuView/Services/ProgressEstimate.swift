@@ -182,6 +182,55 @@ enum ProgressPlan {
     }
 }
 
+/// What kind of start this is, so "usual" compares like with like (#117).
+///
+/// One median over every start mixed kinds that take very different times:
+/// a start with no PsyNeuLink update to install takes under a second for
+/// that step, one that installs it about 40 s, and the first PsyNeuLink
+/// import after new packages about 30 s against 3 s for a warm one. Every
+/// start of the slow kind then read "longer than usual" by construction.
+/// Each kind now keeps its own history.
+enum StartContext: String, CaseIterable, Codable, Sendable {
+    /// Nothing new on disk since the last start.
+    case plain
+    /// After an app or PsyNeuView update, a repair, or a pull that brought
+    /// new packages: a step in `ProgressStep.writesNewFiles` ran.
+    case afterUpdate
+    /// The backend is installing a PsyNeuLink update during this start.
+    case pnlUpdate
+    /// The first start after installing PsyNeuView.
+    case firstStart
+
+    var title: String {
+        switch self {
+        case .plain: return "Plain start"
+        case .afterUpdate: return "After an update"
+        case .pnlUpdate: return "Installing a PsyNeuLink update"
+        case .firstStart: return "First start after install"
+        }
+    }
+
+    /// For "usually about 30 s after an update": nothing for a plain start.
+    var usualSuffix: String {
+        switch self {
+        case .plain: return ""
+        case .afterUpdate: return " after an update"
+        case .pnlUpdate: return " with a PsyNeuLink update"
+        case .firstStart: return " on a first start"
+        }
+    }
+
+    /// Steps that are slow by nature in this kind of start: installing
+    /// packages, and the first PsyNeuLink import after new ones, while
+    /// security software checks the new files (#228). These say what they are
+    /// doing instead of "longer than usual", and their time doesn't count
+    /// against the rest of the start.
+    static func isKnownSlow(_ step: ProgressStep, in context: StartContext) -> Bool {
+        if ProgressStep.writesNewFiles.contains(step) { return true }
+        return step == .loadPsyNeuLink && context != .plain
+    }
+}
+
 /// How long is left, as a range, from typical times and this Mac's own (#196).
 ///
 /// Pure: steps and their times in, a range out. The view and the tracker
@@ -208,42 +257,75 @@ enum ProgressEstimate {
     struct Estimate: Equatable {
         /// Seconds left, low to high.
         var remaining: ClosedRange<Double>
-        /// The step in progress has run past the high end of its usual time.
+        /// The start as a whole has run well past its usual time (#117):
+        /// worth saying "Taking longer than usual".
         var overrunning: Bool
-        /// It has run past several times its usual time: worth saying what to
-        /// do if it never finishes.
+        /// The step in progress has run past several times its usual time:
+        /// worth saying what to do if it never finishes.
         var stalled: Bool
         /// How far the step in progress is through its usual time, for its
         /// bar; nil when nothing is running.
         var currentFraction: Double?
     }
 
-    /// How many past runs of a step to remember and use.
-    static let historyLimit = 5
+    /// How many past runs of a step, per kind of start, to remember and use.
+    static let historyLimit = 10
+    /// A run more than this many times the median is an outlier: kept in
+    /// the log, left out of "usual" (#117).
+    static let outlierFactor = 5.0
+    /// The top of a step's range is never closer than this to its median: a
+    /// step that usually takes 3 s isn't late at 8 s (#117).
+    static let minimumSpread = 10.0
+    /// The whole start must be at least this many seconds past its expected
+    /// top before it is "longer than usual" (#117).
+    static let lateMargin = 15.0
+
+    /// The runs "usual" is made of: the last `historyLimit`, junk removed,
+    /// and outliers (over `outlierFactor` times the median) left out.
+    static func usableRuns(_ history: [Double]) -> [Double] {
+        let recent = history.suffix(historyLimit).filter { $0.isFinite && $0 >= 0 }
+        guard let raw = median(recent.sorted()) else { return [] }
+        return recent.filter { $0 <= raw * outlierFactor }
+    }
 
     /// How long a step is expected to take: this Mac's recent times when
     /// there are some, the typical range otherwise.
     ///
     /// A Mac's own history is a much better guess than a typical figure — the
     /// same step can take 30 s on one machine and 5 min on another — but one
-    /// run is not a promise, so it still gives a range around the median.
+    /// run is not a promise, so the top of the range is forgiving (#117):
+    /// the largest of the 80th percentile, twice the median, and the median
+    /// plus `minimumSpread` seconds.
     static func expected(_ step: ProgressStep, history: [Double]) -> ClosedRange<Double> {
-        guard let median = typicalSeconds(history: history) else { return step.typical }
+        let runs = usableRuns(history).sorted()
+        guard let median = median(runs) else { return step.typical }
         let low = median * 0.75
-        let high = max(median * 1.5, low + 5)
+        let high = max(percentile(runs, 0.8), median * 2, median + minimumSpread)
         return low...high
     }
 
-    /// What a step usually takes on this Mac: the median of its last few
-    /// recorded runs, so one slow launch (a cold cache, a backup running)
-    /// doesn't become the promise. Nil with no history: a typical figure
-    /// from another machine is not "usually" on this one (#232).
+    /// What a step usually takes on this Mac: the median of its recent runs,
+    /// outliers left out, so one slow launch (a cold cache, a backup
+    /// running) doesn't become the promise. Nil with no history: a typical
+    /// figure from another machine is not "usually" on this one (#232).
     static func typicalSeconds(history: [Double]) -> Double? {
-        let recent = history.suffix(historyLimit).filter { $0.isFinite && $0 >= 0 }.sorted()
-        guard !recent.isEmpty else { return nil }
-        return recent.count % 2 == 1
-            ? recent[recent.count / 2]
-            : (recent[recent.count / 2 - 1] + recent[recent.count / 2]) / 2
+        median(usableRuns(history).sorted())
+    }
+
+    static func median(_ sorted: [Double]) -> Double? {
+        guard !sorted.isEmpty else { return nil }
+        return sorted.count % 2 == 1
+            ? sorted[sorted.count / 2]
+            : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+    }
+
+    /// The `p`th percentile (0–1) of sorted values, interpolating between
+    /// neighbours.
+    static func percentile(_ sorted: [Double], _ p: Double) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let rank = min(max(p, 0), 1) * Double(sorted.count - 1)
+        let lower = Int(rank.rounded(.down)), upper = Int(rank.rounded(.up))
+        return sorted[lower] + (sorted[upper] - sorted[lower]) * (rank - Double(lower))
     }
 
     /// "usually about 25 s", "usually about 2 min", "usually under a second".
@@ -254,14 +336,27 @@ enum ProgressEstimate {
         return minutes == 1 ? "usually about 1 min" : "usually about \(minutes) min"
     }
 
+    /// Time left, and whether the start is late.
+    ///
+    /// The whole start is judged, not one step (#117): it is "longer than
+    /// usual" only when the time its steps have taken so far passes the sum
+    /// of their expected tops by `lateMargin` seconds or more. A step that
+    /// ran over on an otherwise on-time start changes only its own row. A
+    /// step in `knownSlow` (an install, the first import after one) is
+    /// never late: its extra time is explained instead, and doesn't count
+    /// against the steps after it. A step far over its own range is
+    /// `stalled`, for the advice on what to do if it never finishes.
     static func estimate(
-        _ steps: [StepState], history: [ProgressStep: [Double]] = [:]
+        _ steps: [StepState], history: [ProgressStep: [Double]] = [:],
+        knownSlow: Set<ProgressStep> = []
     ) -> Estimate {
         var low = 0.0, high = 0.0
-        var overrunning = false, stalled = false
+        var spent = 0.0, allowed = 0.0
+        var running = false, runningIsKnownSlow = false, stalled = false
         var fraction: Double?
         for state in steps {
             let range = expected(state.step, history: history[state.step] ?? [])
+            let slow = knownSlow.contains(state.step)
             switch state.status {
             case .pending:
                 low += range.lowerBound
@@ -269,16 +364,27 @@ enum ProgressEstimate {
             case .running(let elapsed):
                 low += max(0, range.lowerBound - elapsed)
                 high += max(0, range.upperBound - elapsed)
-                if elapsed > range.upperBound { overrunning = true }
-                if elapsed > range.upperBound * 3 { stalled = true }
+                spent += elapsed
+                allowed += slow ? max(range.upperBound, elapsed) : range.upperBound
+                running = true
+                runningIsKnownSlow = slow
+                // An install's own history can be short and fast (a small
+                // update); its stall line is never below the typical top.
+                let stallTop = slow ? max(range.upperBound, state.step.typical.upperBound) : range.upperBound
+                if elapsed > stallTop * 3 { stalled = true }
                 let middle = (range.lowerBound + range.upperBound) / 2
                 fraction = middle > 0 ? min(elapsed / middle, 0.95) : 0.95
-            case .done, .skipped, .failed:
+            case .done(let seconds):
+                spent += seconds
+                allowed += slow ? max(range.upperBound, seconds) : range.upperBound
+            case .skipped, .failed:
                 break
             }
         }
+        let overrunning = running && !runningIsKnownSlow && spent - allowed >= lateMargin
         return Estimate(
-            remaining: low...high, overrunning: overrunning, stalled: stalled,
+            remaining: low...high, overrunning: overrunning,
+            stalled: stalled && (overrunning || runningIsKnownSlow),
             currentFraction: fraction)
     }
 
@@ -295,13 +401,16 @@ enum ProgressEstimate {
     /// The plain line to show while a server start runs long, or nil.
     ///
     /// Shown only when both hold: this launch wrote new Python packages (a
-    /// step in `ProgressStep.writesNewFiles` ran, not skipped), and the
-    /// server steps have been going for `slowStartAfter` seconds or more
-    /// with one still in progress. A long start with no new files isn't
-    /// explained by security software, and saying so would mislead; a
-    /// finished start needs no explaining.
-    static func slowStartNotice(_ steps: [StepState], after threshold: Double = slowStartAfter) -> String? {
-        var wroteNewFiles = false
+    /// step in `ProgressStep.writesNewFiles` ran, not skipped, or
+    /// `wroteNewFiles` says an earlier launch did), and the server steps
+    /// have been going for `slowStartAfter` seconds or more with one still
+    /// in progress. A long start with no new files isn't explained by
+    /// security software, and saying so would mislead; a finished start
+    /// needs no explaining.
+    static func slowStartNotice(
+        _ steps: [StepState], after threshold: Double = slowStartAfter, wroteNewFiles earlier: Bool = false
+    ) -> String? {
+        var wroteNewFiles = earlier
         var serverSeconds = 0.0
         var serverRunning = false
         for state in steps {
@@ -320,6 +429,35 @@ enum ProgressEstimate {
         }
         guard wroteNewFiles, serverRunning, serverSeconds >= threshold else { return nil }
         return slowStartExplanation
+    }
+
+    /// What a known-slow step is doing, said while it runs, in place of an
+    /// apology (#117): installing a PsyNeuLink update, or the first import
+    /// of PsyNeuLink after new packages. With this Mac's usual time for it
+    /// in this kind of start, when there is one.
+    static func knownSlowNotice(
+        _ steps: [StepState], context: StartContext, usual: (ProgressStep) -> Double?
+    ) -> String? {
+        guard let state = steps.first(where: {
+            if case .running = $0.status { return true } else { return false }
+        }) else { return nil }
+        switch state.step {
+        case .installPsyNeuLinkUpdate:
+            var text = "Installing the PsyNeuLink update that was found last time. "
+                + "This happens only when an update is ready"
+            if let seconds = usual(.installPsyNeuLinkUpdate) {
+                text += ", and on this Mac it is \(usualPhrase(seconds: seconds))"
+            }
+            return text + "."
+        case .loadPsyNeuLink where context != .plain:
+            var text = slowStartExplanation
+            if let seconds = usual(.loadPsyNeuLink) {
+                text += " On this Mac this first load is \(usualPhrase(seconds: seconds))."
+            }
+            return text
+        default:
+            return nil
+        }
     }
 
     /// "About 3–8 minutes left", never a countdown to the second.
@@ -348,12 +486,55 @@ enum ProgressEstimate {
     }
 }
 
-/// This Mac's recorded step times, kept between runs (#196).
+/// This Mac's recorded step times, per kind of start (#117).
 ///
-/// Under its own key, `progressStepTimings`: step name -> the last few
-/// durations in seconds. Nothing else in the app's settings is touched.
+/// `byContext` is what is recorded now. `legacy` is what the app kept before
+/// (#196): one list per step with no kind of start, read but never written
+/// again. A step's old runs fill in until it has `legacyUntil` runs of its
+/// own in a kind — except where the old list mixed kinds that take very
+/// different times (the PsyNeuLink update step, and the import after new
+/// packages), where its median would promise the fast kind's time.
+struct StepHistory: Equatable, ExpressibleByDictionaryLiteral {
+    var byContext: [StartContext: [ProgressStep: [Double]]] = [:]
+    var legacy: [ProgressStep: [Double]] = [:]
+
+    static let legacyUntil = 3
+
+    init(byContext: [StartContext: [ProgressStep: [Double]]] = [:], legacy: [ProgressStep: [Double]] = [:]) {
+        self.byContext = byContext
+        self.legacy = legacy
+    }
+
+    /// A plain start's history, for tests and previews.
+    init(dictionaryLiteral elements: (ProgressStep, [Double])...) {
+        self.init(byContext: [.plain: Dictionary(elements, uniquingKeysWith: { $1 })])
+    }
+
+    /// The runs that make "usual" for a step in a kind of start.
+    func runs(_ step: ProgressStep, in context: StartContext) -> [Double] {
+        let own = byContext[context]?[step] ?? []
+        if own.count >= Self.legacyUntil || Self.legacyMixesKinds(step, in: context) { return own }
+        return Array(((legacy[step] ?? []) + own).suffix(ProgressEstimate.historyLimit))
+    }
+
+    static func legacyMixesKinds(_ step: ProgressStep, in context: StartContext) -> Bool {
+        step == .installPsyNeuLinkUpdate || (step == .loadPsyNeuLink && context != .plain)
+    }
+}
+
+/// This Mac's recorded step times, kept between runs (#196, #117).
+///
+/// Under its own key, `progressStepTimingsByContext`: kind of start -> step
+/// name -> the last few durations in seconds. The older key,
+/// `progressStepTimings`, is read for migration and left as it was.
+/// Nothing else in the app's settings is touched.
 struct StepTimings {
-    static let key = "progressStepTimings"
+    static let key = "progressStepTimingsByContext"
+    /// Before #117: step name -> durations, with no kind of start.
+    static let legacyKey = "progressStepTimings"
+    /// Set when packages were written and no start has finished since, so
+    /// the next start knows it is the slow kind even after a relaunch.
+    static let newFilesKey = "startupNewFilesPending"
 
     let defaults: UserDefaults
 
@@ -361,24 +542,44 @@ struct StepTimings {
         self.defaults = defaults
     }
 
-    func history() -> [ProgressStep: [Double]] {
-        guard let stored = defaults.dictionary(forKey: Self.key) as? [String: [Double]] else {
-            return [:]
+    func history() -> StepHistory {
+        var result = StepHistory(byContext: [:])
+        if let stored = defaults.dictionary(forKey: Self.legacyKey) as? [String: [Double]] {
+            for (name, times) in stored {
+                if let step = ProgressStep(rawValue: name) { result.legacy[step] = times }
+            }
         }
-        var result: [ProgressStep: [Double]] = [:]
-        for (name, times) in stored {
-            if let step = ProgressStep(rawValue: name) { result[step] = times }
+        if let stored = defaults.dictionary(forKey: Self.key) as? [String: [String: [Double]]] {
+            for (contextName, steps) in stored {
+                guard let context = StartContext(rawValue: contextName) else { continue }
+                for (name, times) in steps {
+                    if let step = ProgressStep(rawValue: name) { result.byContext[context, default: [:]][step] = times }
+                }
+            }
         }
         return result
     }
 
-    func record(_ step: ProgressStep, seconds: Double) {
-        var stored = defaults.dictionary(forKey: Self.key) as? [String: [Double]] ?? [:]
-        stored[step.rawValue] = Self.appending(seconds, to: stored[step.rawValue] ?? [])
+    func record(_ step: ProgressStep, seconds: Double, context: StartContext = .plain) {
+        var stored = defaults.dictionary(forKey: Self.key) as? [String: [String: [Double]]] ?? [:]
+        var steps = stored[context.rawValue] ?? [:]
+        steps[step.rawValue] = Self.appending(seconds, to: steps[step.rawValue] ?? [])
+        stored[context.rawValue] = steps
         defaults.set(stored, forKey: Self.key)
     }
 
-    /// Keep the most recent few, oldest first.
+    /// The kind of start the next one is, when an install wrote packages
+    /// and no start has finished since; nil otherwise.
+    var pendingNewFiles: StartContext? {
+        get { defaults.string(forKey: Self.newFilesKey).flatMap(StartContext.init(rawValue:)) }
+        nonmutating set {
+            if let newValue { defaults.set(newValue.rawValue, forKey: Self.newFilesKey) }
+            else { defaults.removeObject(forKey: Self.newFilesKey) }
+        }
+    }
+
+    /// Keep the most recent few, oldest first. Outliers are kept here: they
+    /// are left out only when "usual" is worked out.
     static func appending(_ seconds: Double, to list: [Double]) -> [Double] {
         guard seconds.isFinite, seconds >= 0 else { return list }
         return Array((list + [seconds]).suffix(ProgressEstimate.historyLimit))

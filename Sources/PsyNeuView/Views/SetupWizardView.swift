@@ -488,7 +488,7 @@ struct SetupWizardView: View {
         }
         let tracker = InstallProgress.recorded(ProgressPlan.steps(
             for: useBundled ? .bundledSetup : .checkoutSetup,
-            clonesPsyNeuLink: pnlChoice == .clone))
+            clonesPsyNeuLink: pnlChoice == .clone), context: .firstStart)
         progress = tracker
         installer.onStepChange = { step, status in tracker.apply(step, status) }
 

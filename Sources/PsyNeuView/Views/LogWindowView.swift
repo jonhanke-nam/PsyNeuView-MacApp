@@ -10,6 +10,7 @@ struct LogWindowView: View {
     @State private var filter: LogSource? = nil
     @State private var searchText = ""
     @State private var autoScroll = true
+    @State private var showStartupTimes = false
 
     private var filteredLogs: [LogEntry] {
         var logs = appState.logs
@@ -83,6 +84,19 @@ struct LogWindowView: View {
 
             Divider()
 
+            // This Mac's startup times (#117): a section of this window, not
+            // a window of its own. Read from the file when opened.
+            DisclosureGroup("Startup times", isExpanded: $showStartupTimes) {
+                if showStartupTimes {
+                    StartupTimesSection(records: StartupTimesLog.read())
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
+            Divider()
+
             // Status bar
             HStack {
                 Text("\(filteredLogs.count) lines")
@@ -141,5 +155,62 @@ struct LogLineView: View {
         case .installer: return .purple
         case .system:   return .orange
         }
+    }
+}
+
+/// The startup times table in the Logs window (#117): the usual time of
+/// each kind of start, then the last few starts, newest first.
+struct StartupTimesSection: View {
+    let records: [StartupRecord]
+
+    var body: some View {
+        if records.isEmpty {
+            Text("No starts logged yet. Each start is added to \(StartupTimesLog.fileName) in the logs folder.")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(StartupTimesLog.usual(records), id: \.context) { usual in
+                        Text("Usually: " + StartupTimesLog.usualLine(usual))
+                            .textSelection(.enabled)
+                    }
+                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
+                        GridRow {
+                            Text("Started").bold()
+                            Text("Kind").bold()
+                            Text("Whole start").bold()
+                            Text("Outcome").bold()
+                            Text("Versions").bold()
+                        }
+                        ForEach(Array(records.suffix(StartupTimesLog.recentShown).reversed().enumerated()),
+                                id: \.offset) { _, record in
+                            GridRow {
+                                Text(StartupTimesLog.when(record.date))
+                                Text(record.context.title)
+                                Text(StartupTimesLog.seconds(record.total))
+                                    .foregroundStyle(outcomeStyle(record))
+                                Text(record.outcome.rawValue)
+                                Text(versions(record))
+                            }
+                        }
+                    }
+                    .monospacedDigit()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 220)
+        }
+    }
+
+    /// Orange for a start that said "Taking longer than usual".
+    private func outcomeStyle(_ record: StartupRecord) -> AnyShapeStyle {
+        if record.saidLongerThanUsual { return AnyShapeStyle(.orange) }
+        return AnyShapeStyle(.primary)
+    }
+
+    private func versions(_ record: StartupRecord) -> String {
+        guard let v = record.psyNeuView else { return "app \(record.app)" }
+        return "app \(record.app), PsyNeuView \(v)"
     }
 }

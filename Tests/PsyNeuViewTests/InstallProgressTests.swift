@@ -13,7 +13,7 @@ final class InstallProgressTests: XCTestCase {
         var recorded: [ProgressStep: Double] = [:]
         let progress = InstallProgress(
             steps: ProgressPlan.steps(for: .bundledSetup), startedAt: t0,
-            record: { recorded[$0] = $1 })
+            record: { step, seconds, _ in recorded[step] = seconds })
 
         // What Installer.installAll reports on the bundled path, in order.
         progress.apply(.xcodeTools, .completed, at: at(0))   // not shown on this path
@@ -85,7 +85,7 @@ final class InstallProgressTests: XCTestCase {
     func testFinishingAStepThatNeverRanIsASkipNotATiming() {
         var recorded: [ProgressStep] = []
         let progress = InstallProgress(
-            steps: [.python, .startServer], startedAt: t0, record: { step, _ in recorded.append(step) })
+            steps: [.python, .startServer], startedAt: t0, record: { step, _, _ in recorded.append(step) })
         progress.finish(.python, at: at(3))
         XCTAssertEqual(progress.statuses[.python], .skipped(reason: nil))
         XCTAssertEqual(recorded, [])
@@ -172,7 +172,7 @@ final class InstallProgressTests: XCTestCase {
         var recorded: [ProgressStep: Double] = [:]
         let progress = InstallProgress(
             steps: ProgressPlan.steps(for: .checkoutStart), startedAt: t0,
-            record: { recorded[$0] = $1 })
+            record: { step, seconds, _ in recorded[step] = seconds })
         progress.begin(.pullCheckout, at: at(0))
         progress.skip(.pullCheckout, reason: "already up to date")
         progress.skip(.checkNodePackages, reason: "nothing new to check")
@@ -215,7 +215,8 @@ final class InstallProgressTests: XCTestCase {
     func testUsualComesFromThisMacsHistory() {
         let progress = InstallProgress(
             steps: [.loadPsyNeuLink], startedAt: t0, history: [.loadPsyNeuLink: [30, 4, 5]])
-        XCTAssertEqual(progress.usual(.loadPsyNeuLink), 5)
+        // The 30 s run is over 5x the median: an outlier, left out (#117).
+        XCTAssertEqual(progress.usual(.loadPsyNeuLink), 4.5)
         XCTAssertNil(InstallProgress(steps: [.loadPsyNeuLink], startedAt: t0).usual(.loadPsyNeuLink))
     }
 }
