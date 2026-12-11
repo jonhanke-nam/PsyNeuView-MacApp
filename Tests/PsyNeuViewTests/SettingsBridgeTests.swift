@@ -81,6 +81,11 @@ final class SettingsBridgeTests: XCTestCase {
         var aboutLines = ["PsyNeuView app 0.6.21", "PsyNeuView 0.6.28, included with this app",
                           "PsyNeuLink 0.21.0.0, installed from GitHub devel"]
         func versionReportLines() -> [String] { aboutLines }
+        func versionReportDetails() -> [String: Any] {
+            VersionReport.aboutDetails(
+                identity: .test, buildCommit: "abc1234", availableSources: ["devel", "pypi"],
+                bundlePath: "/Applications/PsyNeuView Test.app", dataFolder: "~/Library/Application Support/PsyNeuView Test")
+        }
         var startupSummary: String? = "Startup: usually 6.1 s on this Mac (30 starts)"
         func startupTimesSummary() -> String? { startupSummary }
     }
@@ -515,6 +520,19 @@ final class SettingsBridgeTests: XCTestCase {
         let r = try XCTUnwrap(reply(SettingsBridge.handle(["op": "versionReport"], host: host)))
         XCTAssertEqual(r["lines"] as? [String], host.aboutLines)
         XCTAssertEqual(r["text"] as? String, host.aboutLines.joined(separator: "\n"))
+        // Its parts as values, so Settings ▸ About has everything the native
+        // About has: the test-build marker, other sources, the data folder.
+        let details = try XCTUnwrap(r["details"] as? [String: Any])
+        XCTAssertEqual(details["testBuild"] as? String, AppIdentity.test.bundleIdentifier)
+        XCTAssertEqual(details["buildCommit"] as? String, "abc1234")
+        XCTAssertEqual(details["otherPsyNeuLinkSources"] as? [String], ["devel", "pypi"])
+        XCTAssertEqual(details["runningFrom"] as? String, "/Applications/PsyNeuView Test.app")
+        XCTAssertEqual(details["dataFolder"] as? String, "~/Library/Application Support/PsyNeuView Test")
+        let release = VersionReport.aboutDetails(
+            identity: .release, buildCommit: "", availableSources: [], bundlePath: nil, dataFolder: "")
+        XCTAssertTrue(release["testBuild"] is NSNull)
+        XCTAssertTrue(release["buildCommit"] is NSNull)
+        XCTAssertTrue(release["dataFolder"] is NSNull)
     }
 
     func testStartupTimesSummaryIsALineOrNull() throws {

@@ -70,6 +70,8 @@ protocol SettingsBridgeHost: AnyObject {
     func perform(_ action: SettingsBridge.Action)
     /// The native About's lines, for Settings ▸ About's Copy versions (#121).
     func versionReportLines() -> [String]
+    /// The same report's parts as values (`VersionReport.aboutDetails`).
+    func versionReportDetails() -> [String: Any]
     /// "Startup: usually 6.1 s on this Mac", from the startup-times log
     /// (#117/#118), or nil before any start finished (#121).
     func startupTimesSummary() -> String?
@@ -141,8 +143,10 @@ protocol SettingsBridgeHost: AnyObject {
 ///                 "revealRepo"         Development ▸ Reveal Repo in Finder
 ///                 "openRepoInEditor"   Development ▸ Open Repo in Editor
 ///                 "copyDiagnostics"    Development ▸ Copy Diagnostics
-///     { op: "versionReport" }        -> { text, lines }
-///         (the native About's text, for Copy versions; #121)
+///     { op: "versionReport" }        -> { text, lines, details }
+///         (the native About's text, for Copy versions; details: testBuild
+///          (bundle id) | null, buildCommit | null, otherPsyNeuLinkSources,
+///          runningFrom | null, dataFolder | null, settingsDomain; #121)
 ///     { op: "startupTimesSummary" }  -> { summary: string | null }
 ///         ("Startup: usually 6.1 s on this Mac"; null before any start
 ///          finished; #118, #121)
@@ -457,7 +461,10 @@ enum SettingsBridge {
 
         case "versionReport":
             let lines = host.versionReportLines()
-            return Outcome(reply: .success(["text": lines.joined(separator: "\n"), "lines": lines]))
+            return Outcome(reply: .success([
+                "text": lines.joined(separator: "\n"), "lines": lines,
+                "details": host.versionReportDetails(),
+            ]))
 
         case "startupTimesSummary":
             return Outcome(reply: .success(["summary": host.startupTimesSummary() ?? NSNull()]))

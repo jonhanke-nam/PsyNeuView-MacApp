@@ -237,6 +237,15 @@ final class AppSettingsHost: SettingsBridgeHost {
 
     func versionReportLines() -> [String] { readVersionReport?() ?? [] }
 
+    func versionReportDetails() -> [String: Any] {
+        VersionReport.aboutDetails(
+            identity: AppIdentity.current,
+            buildCommit: VersionReport.buildCommit(),
+            availableSources: VersionReport.availablePsyNeuLinkSources(),
+            bundlePath: InstallSwitch.abbreviated(Bundle.main.bundlePath),
+            dataFolder: InstallSwitch.abbreviated(BundledPsyNeuView.supportDirectory().path))
+    }
+
     func startupTimesSummary() -> String? {
         StartupTimesLog.headline(StartupTimesLog.read())
     }
