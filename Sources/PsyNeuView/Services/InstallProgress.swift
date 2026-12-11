@@ -42,29 +42,84 @@ final class InstallProgress {
     /// Whether the backend has reported any phase of its start (#232). Nil
     /// until /health answers or a phase line arrives.
     private(set) var sawServerPhases = false
-    @ObservationIgnored private let history: [ProgressStep: [Double]]
-    @ObservationIgnored private let record: (ProgressStep, Double) -> Void
+    @ObservationIgnored private let history: StepHistory
+    @ObservationIgnored private let record: (ProgressStep, Double, StartContext) -> Void
+    @ObservationIgnored private let onNewFiles: (StartContext) -> Void
+    /// The kind of start this began as (#117): an update or a first start
+    /// is known from the path; a plain start may turn into another kind.
+    let baseContext: StartContext
+    /// The kind of start each step began in: its time is recorded there, and
+    /// compared with that kind's history while it runs.
+    @ObservationIgnored private var beganIn: [ProgressStep: StartContext] = [:]
+    /// Whether "Taking longer than usual" was shown, for the startup log.
+    @ObservationIgnored private(set) var saidLongerThanUsual = false
+    /// Whether this start has been written to the startup log already.
+    @ObservationIgnored var logged = false
 
     init(
         steps: [ProgressStep],
         startedAt: Date = Date(),
-        history: [ProgressStep: [Double]] = [:],
-        record: @escaping (ProgressStep, Double) -> Void = { _, _ in }
+        history: StepHistory = [:],
+        context: StartContext = .plain,
+        record: @escaping (ProgressStep, Double, StartContext) -> Void = { _, _, _ in },
+        onNewFiles: @escaping (StartContext) -> Void = { _ in }
     ) {
         self.steps = steps
         self.startedAt = startedAt
         self.history = history
+        self.baseContext = context
         self.record = record
+        self.onNewFiles = onNewFiles
         self.statuses = Dictionary(uniqueKeysWithValues: steps.map { ($0, .pending) })
     }
 
-    /// One backed by this Mac's stored timings.
-    static func recorded(_ steps: [ProgressStep]) -> InstallProgress {
+    /// One backed by this Mac's stored timings. With no `context`, a start
+    /// after an install that wrote packages, and no start since, is that
+    /// install's kind; any other is a plain start (#117).
+    static func recorded(_ steps: [ProgressStep], context: StartContext? = nil) -> InstallProgress {
         let timings = StepTimings()
         return InstallProgress(
             steps: steps, history: timings.history(),
-            record: { step, seconds in timings.record(step, seconds: seconds) })
+            context: context ?? timings.pendingNewFiles ?? .plain,
+            record: { step, seconds, context in timings.record(step, seconds: seconds, context: context) },
+            onNewFiles: { context in timings.pendingNewFiles = context })
     }
+
+    /// The kind of start this is now (#117). A first start stays one; a
+    /// start that installs a PsyNeuLink update becomes that kind once the
+    /// update begins; one that has written packages is an after-update start.
+    var currentContext: StartContext {
+        if baseContext == .firstStart { return .firstStart }
+        if let status = statuses[.installPsyNeuLinkUpdate] {
+            if case .skipped = status {} else { return .pnlUpdate }
+        }
+        if baseContext != .plain { return baseContext }
+        let wroteNewFiles = statuses.contains { step, status in
+            ProgressStep.writesNewFiles.contains(step) && status.isDone
+        }
+        return wroteNewFiles ? .afterUpdate : .plain
+    }
+
+    /// The kind of start a step is compared within: the one it began in, or
+    /// for a step not yet begun, the current one.
+    func context(for step: ProgressStep) -> StartContext {
+        beganIn[step] ?? currentContext
+    }
+
+    /// The runs "usual" is made of for a step, in its kind of start.
+    func runs(_ step: ProgressStep) -> [Double] {
+        history.runs(step, in: context(for: step))
+    }
+
+    /// Steps that are slow by nature in their kind of start (#117).
+    var knownSlowSteps: Set<ProgressStep> {
+        Set(steps.filter { StartContext.isKnownSlow($0, in: context(for: $0)) })
+    }
+
+    /// A warm-up shorter than this was done before it was asked for (the
+    /// runner is ready once PsyNeuLink is imported): its begin and end
+    /// arrive together, and its time says nothing about a real one (#117).
+    static let instantWarmUp: Double = 0.1
 
     func begin(_ step: ProgressStep, at now: Date = Date()) {
         guard statuses[step] != nil else { return }
@@ -72,16 +127,27 @@ final class InstallProgress {
         for earlier in steps.prefix(while: { $0 != step }) where statuses[earlier] == .pending {
             statuses[earlier] = .skipped(reason: nil)
         }
+        beganIn[step] = currentContext
         statuses[step] = .running(since: now)
     }
 
-    func finish(_ step: ProgressStep, at now: Date = Date()) {
+    /// Finish a step. `seconds`, when given, is its time by the clock that
+    /// ran it (the backend's own, for a server phase) rather than the time
+    /// between the two lines arriving here.
+    func finish(_ step: ProgressStep, at now: Date = Date(), seconds measured: Double? = nil) {
         guard let status = statuses[step] else { return }
         switch status {
         case .running(let since):
-            let seconds = now.timeIntervalSince(since)
+            let seconds = measured ?? now.timeIntervalSince(since)
+            let kind = context(for: step)
             statuses[step] = .done(seconds: seconds)
-            record(step, seconds)
+            // An instant warm-up isn't a run of the warm-up (#117).
+            if !(step == .warmModelRunner && seconds < Self.instantWarmUp) {
+                record(step, seconds, kind)
+            }
+            if ProgressStep.writesNewFiles.contains(step) {
+                onNewFiles(kind == .firstStart ? .firstStart : .afterUpdate)
+            }
         case .pending:
             statuses[step] = .skipped(reason: nil)
         case .done, .skipped, .failed:
@@ -147,7 +213,14 @@ final class InstallProgress {
     /// What a step usually takes on this Mac, from its previous launches, or
     /// nil before there are any (#232).
     func usual(_ step: ProgressStep) -> Double? {
-        ProgressEstimate.typicalSeconds(history: history[step] ?? [])
+        ProgressEstimate.typicalSeconds(history: runs(step))
+    }
+
+    /// Whether a step in progress has run past the top of its own range:
+    /// its row says so, the start as a whole may still be on time (#117).
+    func isPastUsual(_ step: ProgressStep, at now: Date = Date()) -> Bool {
+        guard case .running(let since) = statuses[step] ?? .pending else { return false }
+        return now.timeIntervalSince(since) > ProgressEstimate.expected(step, history: runs(step)).upperBound
     }
 
     /// Follow the installer's own step list (`Installer.onStepChange`).
@@ -178,17 +251,29 @@ final class InstallProgress {
     }
 
     func estimate(at now: Date = Date()) -> ProgressEstimate.Estimate {
-        ProgressEstimate.estimate(states(at: now), history: history)
+        let runs = Dictionary(uniqueKeysWithValues: steps.map { ($0, self.runs($0)) })
+        let estimate = ProgressEstimate.estimate(states(at: now), history: runs, knownSlow: knownSlowSteps)
+        // The window says "Taking longer than usual" whenever this is set.
+        if estimate.overrunning { saidLongerThanUsual = true }
+        return estimate
     }
 
-    /// Why the server start is slow, when it is and there is a reason (#228).
+    /// Why the start is slow, when there is a reason (#228, #117): what a
+    /// known-slow step is doing, or that new files are being checked.
     func slowStartNotice(at now: Date = Date()) -> String? {
-        ProgressEstimate.slowStartNotice(states(at: now))
+        let current = states(at: now)
+        let kind = currentContext
+        return ProgressEstimate.knownSlowNotice(current, context: kind, usual: { self.usual($0) })
+            ?? ProgressEstimate.slowStartNotice(current, wroteNewFiles: kind != .plain)
     }
 
     func elapsed(at now: Date = Date()) -> Double {
         now.timeIntervalSince(startedAt)
     }
+}
+
+extension InstallProgress.Tracked {
+    var isDone: Bool { if case .done = self { return true } else { return false } }
 }
 
 // MARK: - The server's own phases (#232)
@@ -215,14 +300,14 @@ extension InstallProgress {
             finish(.startServer, at: now)
             begin(.installPsyNeuLinkUpdate, at: now)
         case (.pnlUpdate, .end):
-            finish(.installPsyNeuLinkUpdate, at: now)
+            finish(.installPsyNeuLinkUpdate, at: now, seconds: phase.elapsed)
         case (.pnlUpdate, .skip):
             break
         case (.importPsyNeuLink, .begin):
             finishServerStepsBefore(.loadPsyNeuLink, at: now)
             begin(.loadPsyNeuLink, at: now)
         case (.importPsyNeuLink, .end):
-            finish(.loadPsyNeuLink, at: now)
+            finish(.loadPsyNeuLink, at: now, seconds: phase.elapsed)
         case (.importPsyNeuLink, .skip):
             finishServerStepsBefore(.loadPsyNeuLink, at: now)
             skip(.loadPsyNeuLink, reason: phase.detail ?? "already loaded")
@@ -230,7 +315,9 @@ extension InstallProgress {
             finishServerStepsBefore(.warmModelRunner, at: now)
             begin(.warmModelRunner, at: now)
         case (.warmWorker, .end):
-            finish(.warmModelRunner, at: now)
+            // By the backend's clock: its begin and end lines can reach the
+            // app together, which timed every warm-up as nothing (#117).
+            finish(.warmModelRunner, at: now, seconds: phase.elapsed)
         case (.warmWorker, .skip):
             finishServerStepsBefore(.warmModelRunner, at: now)
             skip(.warmModelRunner, reason: phase.detail ?? "already warm")
@@ -276,6 +363,30 @@ extension InstallProgress {
         where ProgressStep.allServerSteps.contains(earlier) {
             if case .running = statuses[earlier] { finish(earlier, at: now) }
         }
+    }
+}
+
+// MARK: - The startup log (#117)
+
+extension InstallProgress {
+    /// This start, for `StartupTimesLog`: each step that ran and its time,
+    /// the whole start, its kind, and whether it said "longer than usual".
+    /// Nil for an install with no server start.
+    func startRecord(
+        at now: Date = Date(), outcome: StartupRecord.Outcome, appVersion: String, psyNeuViewVersion: String?
+    ) -> StartupRecord? {
+        guard statuses[.startServer] != nil else { return nil }
+        var times: [String: Double] = [:]
+        for step in steps {
+            switch statuses[step] ?? .pending {
+            case .done(let seconds): times[step.rawValue] = seconds
+            case .running(let since): times[step.rawValue] = now.timeIntervalSince(since)
+            case .pending, .skipped, .failed: break
+            }
+        }
+        return StartupRecord(
+            date: startedAt, app: appVersion, psyNeuView: psyNeuViewVersion, context: currentContext,
+            steps: times, total: elapsed(at: now), saidLongerThanUsual: saidLongerThanUsual, outcome: outcome)
     }
 }
 

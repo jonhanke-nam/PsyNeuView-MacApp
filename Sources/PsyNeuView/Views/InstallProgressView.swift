@@ -26,7 +26,7 @@ struct InstallProgressView: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(progress.states(at: now), id: \.step) { state in
-                    row(state)
+                    row(state, now: now)
                 }
             }
 
@@ -55,24 +55,26 @@ struct InstallProgressView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if estimate.overrunning {
-                    overrunNotice(stalled: estimate.stalled)
+                // The whole start, not one step, decides this (#117).
+                if estimate.overrunning || estimate.stalled {
+                    overrunNotice(overrunning: estimate.overrunning, stalled: estimate.stalled)
                 }
             }
         }
     }
 
-    private func row(_ state: ProgressEstimate.StepState) -> some View {
+    private func row(_ state: ProgressEstimate.StepState, now: Date) -> some View {
         HStack(spacing: 8) {
             icon(state.status)
                 .frame(width: 16)
             Text(state.step.title)
                 .foregroundStyle(titleStyle(state.status))
             Spacer(minLength: 12)
+            // A step past its own usual time says so on its row only (#117).
             Text(detail(state))
                 .font(.callout)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(detailStyle(state.step, now: now))
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -111,7 +113,9 @@ struct InstallProgressView: View {
         case .running(let elapsed):
             let clock = ProgressEstimate.clock(elapsed)
             guard let usual = progress.usual(state.step) else { return clock }
-            return "\(clock) · \(ProgressEstimate.usualPhrase(seconds: usual))"
+            // "usually about 30 s after an update": like with like (#117).
+            let kind = progress.context(for: state.step).usualSuffix
+            return "\(clock) · \(ProgressEstimate.usualPhrase(seconds: usual))\(kind)"
         case .done(let seconds):
             return ProgressEstimate.clock(seconds)
         case .skipped(let reason):
@@ -121,18 +125,31 @@ struct InstallProgressView: View {
         }
     }
 
+    /// Plain functions, not ternaries in the view body (see below).
+    private func detailStyle(_ step: ProgressStep, now: Date) -> AnyShapeStyle {
+        if progress.isPastUsual(step, at: now) { return AnyShapeStyle(.orange) }
+        return AnyShapeStyle(.secondary)
+    }
+
+    private func overrunLabel(_ overrunning: Bool) -> String {
+        if overrunning { return "Taking longer than usual — still working." }
+        return "Still working."
+    }
+
     /// A plain property, not a ternary in the view body: those defeat the
     /// release build's type checker (see SetupWizardView).
     private var stalledAdvice: String {
         let whereToLook = onShowLogs == nil ? "The log below shows" : "Show Logs shows"
-        return "This is much longer than usual. \(whereToLook) whether it is still doing "
+        return "This is taking much longer than expected. \(whereToLook) whether it is still doing "
             + "something. If it has stopped, quit PsyNeuView and open it again to try once more."
     }
 
-    @ViewBuilder private func overrunNotice(stalled: Bool) -> some View {
+    /// "Taking longer than usual" only when the whole start is late; a
+    /// known-slow step that has stalled shows the advice without it (#117).
+    @ViewBuilder private func overrunNotice(overrunning: Bool, stalled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Label("Taking longer than usual — still working.", systemImage: "hourglass")
+                Label(overrunLabel(overrunning), systemImage: "hourglass")
                     .foregroundStyle(.orange)
                 if let onShowLogs {
                     Button("Show Logs", action: onShowLogs)

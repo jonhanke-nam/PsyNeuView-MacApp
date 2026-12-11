@@ -236,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     format: "started in %.1f s", Date().timeIntervalSince(startedAt))
             }
             self?.startupProgress?.serverAnsweredHealth()
+            self?.logStartupTimes(.started)
             self?.startupProgress = nil
             self?.showAppWindow()
             // #239: only after a move, and only once the new version answered.
@@ -294,7 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     "No setup yet, and nobody to answer the wizard (PSYNEUVIEW_NONINTERACTIVE) — "
                     + "installing the bundled PsyNeuView with the default choices.",
                     source: .system)
-                beginProgress(ProgressPlan.steps(for: .bundledSetup, thenStart: true))
+                beginProgress(ProgressPlan.steps(for: .bundledSetup, thenStart: true), context: .firstStart)
                 showStartingWindow(status: "Installing PsyNeuView…")
                 Task { @MainActor [weak self] in await self?.runUnattendedSetup() }
             } else {
@@ -1326,9 +1327,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Start a new checklist and show it in the starting window, if open.
-    private func beginProgress(_ steps: [ProgressStep]) {
-        startupProgress = InstallProgress.recorded(steps)
+    /// `context` is the kind of start when the path says it (an update, a
+    /// first start); otherwise the tracker works it out (#117).
+    private func beginProgress(_ steps: [ProgressStep], context: StartContext? = nil) {
+        startupProgress = InstallProgress.recorded(steps, context: context)
         if startingWindow != nil { updateStartingStatus(startingStatus) }
+    }
+
+    /// Add this start to the startup log on this Mac (#117), once. A start
+    /// that finished also clears the note that packages were written: the
+    /// next one is a plain start again.
+    private func logStartupTimes(_ outcome: StartupRecord.Outcome) {
+        guard let progress = startupProgress, !progress.logged,
+              let record = progress.startRecord(
+                outcome: outcome,
+                appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown",
+                psyNeuViewVersion: runningPsyNeuViewVersion())
+        else { return }
+        progress.logged = true
+        if outcome == .started { StepTimings().pendingNewFiles = nil }
+        do {
+            try StartupTimesLog.append(record)
+        } catch {
+            logCollector.add("Couldn't add this start to the startup times log: \(error.localizedDescription)",
+                             source: .system, isError: true)
+        }
+    }
+
+    /// The PsyNeuView version in use, when known.
+    private func runningPsyNeuViewVersion() -> String? {
+        guard let repo = preferences.repoPath else { return nil }
+        switch InstallSwitch.kind(of: InstallSwitch.facts(at: repo)) {
+        case .bundled(let version): return version
+        case .checkout: return SettingsSupport.version(at: repo)
+        }
     }
 
     @objc func stopServices() {
@@ -1506,6 +1538,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func showStartingFailure(_ message: String, retryable: Bool = true) {
         startupProgress?.failCurrent(reason: message)
+        logStartupTimes(.failed)
         lastStartupOutcome = "didn't start: \(message)"
         guard let window = startingWindow else { return }
         window.contentView = startingHost(StartingView(
@@ -1540,7 +1573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Continues an update's checklist, which already lists these steps;
         // otherwise a checklist of its own (#196).
         if !(startupProgress?.isPending(.installPackages) ?? false) {
-            beginProgress(ProgressPlan.steps(for: .repair))
+            beginProgress(ProgressPlan.steps(for: .repair), context: .afterUpdate)
         }
         showStartingWindow(status: "Finishing setup — installing Python packages. "
                                  + "This takes a few minutes.")
@@ -1891,7 +1924,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             steps: reportProgress?.reportSteps() ?? [],
             macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             macModel: Self.macModel(),
-            pagePreferenceKeys: pagePreferences.keys)
+            pagePreferenceKeys: pagePreferences.keys,
+            startupTimes: StartupTimesLog.summaryLines(StartupTimesLog.read()))
     }
 
     /// "Mac15,6": the model identifier, as System Information shows it.
@@ -2104,7 +2138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "This app carries PsyNeuView \(version); the install in use is "
                 + "\(treeVersion ?? "an unstamped one") at \(current.path). Moving to \(version).",
             source: .system)
-        beginProgress(ProgressPlan.steps(for: .update))
+        beginProgress(ProgressPlan.steps(for: .update), context: .afterUpdate)
         showStartingWindow(status: "Updating PsyNeuView to \(version)… "
                                  + "This takes a few minutes, once.")
 
@@ -2342,7 +2376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Windows point at the old server; a new one opens once the switch
         // is up. Closed while services still run, so closing doesn't quit.
         switch decision {
-        case .useBundled: beginProgress(ProgressPlan.steps(for: .update))
+        case .useBundled: beginProgress(ProgressPlan.steps(for: .update), context: .afterUpdate)
         default: startupProgress = nil
         }
         showStartingWindow(status: notice ?? "Switching to \(target)…")

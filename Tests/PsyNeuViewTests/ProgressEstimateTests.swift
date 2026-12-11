@@ -79,11 +79,13 @@ final class ProgressEstimateTests: XCTestCase {
         let estimate = ProgressEstimate.estimate(
             [State(step: .installPackages, status: .pending)], history: history)
         XCTAssertEqual(estimate.remaining.lowerBound, 180)
-        XCTAssertEqual(estimate.remaining.upperBound, 360)
+        // Forgiving at the top (#117): twice the median.
+        XCTAssertEqual(estimate.remaining.upperBound, 480)
     }
 
     func testOnlyTheMostRecentRunsCount() {
-        let range = ProgressEstimate.expected(.python, history: [500, 500, 10, 10, 10, 10, 10])
+        let range = ProgressEstimate.expected(
+            .python, history: [500, 500] + Array(repeating: 10, count: ProgressEstimate.historyLimit))
         XCTAssertEqual(range.lowerBound, 7.5)
     }
 
@@ -158,8 +160,8 @@ final class ProgressEstimateTests: XCTestCase {
 
     func testTimingsKeepTheLastFew() {
         var list: [Double] = []
-        for value in 1...8 { list = StepTimings.appending(Double(value), to: list) }
-        XCTAssertEqual(list, [4, 5, 6, 7, 8])
+        for value in 1...14 { list = StepTimings.appending(Double(value), to: list) }
+        XCTAssertEqual(list, (5...14).map(Double.init))
         XCTAssertEqual(StepTimings.appending(.nan, to: [1]), [1])
         XCTAssertEqual(StepTimings.appending(-1, to: [1]), [1])
     }
@@ -171,7 +173,7 @@ final class ProgressEstimateTests: XCTestCase {
         let timings = StepTimings(defaults: defaults)
         timings.record(.startServer, seconds: 38.7)
         timings.record(.startServer, seconds: 41)
-        XCTAssertEqual(timings.history()[.startServer], [38.7, 41])
+        XCTAssertEqual(timings.history().runs(.startServer, in: .plain), [38.7, 41])
         XCTAssertEqual(Array(defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix("progress") }),
                        [StepTimings.key])
     }
@@ -182,8 +184,8 @@ final class ProgressEstimateTests: XCTestCase {
         XCTAssertNil(ProgressEstimate.typicalSeconds(history: []))
         XCTAssertEqual(ProgressEstimate.typicalSeconds(history: [12]), 12)
         XCTAssertEqual(ProgressEstimate.typicalSeconds(history: [10, 20]), 15)
-        // One slow launch doesn't move the typical value much.
-        XCTAssertEqual(ProgressEstimate.typicalSeconds(history: [5, 90, 6]), 6)
+        // One slow launch is an outlier (over 5x the median): left out (#117).
+        XCTAssertEqual(ProgressEstimate.typicalSeconds(history: [5, 90, 6]), 5.5)
         // Only the last few count, and junk is ignored.
         XCTAssertEqual(ProgressEstimate.typicalSeconds(history: [500, 500, 500, 1, 2, 3, 4, 5]), 3)
         XCTAssertEqual(ProgressEstimate.typicalSeconds(history: [.nan, -4, 7]), 7)

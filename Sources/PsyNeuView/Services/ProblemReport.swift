@@ -53,6 +53,9 @@ enum ProblemReport {
         /// key name only — the values are the user's. Says whether the Open
         /// menu order or the pointer size could have survived a relaunch.
         var pagePreferenceKeys: [String] = []
+        /// This Mac's startup times (#117): usual times per kind of start,
+        /// and the last few starts (`StartupTimesLog.summaryLines`).
+        var startupTimes: [String] = []
     }
 
     struct Step: Equatable {
@@ -375,6 +378,10 @@ enum ProblemReport {
                 md.append("- Last start, step by step:")
                 md.append(contentsOf: f.steps.map { "  - \($0.title): \($0.status)" })
             }
+            if !f.startupTimes.isEmpty {
+                md.append("- Startup times on this Mac:")
+                md.append(contentsOf: f.startupTimes.map { "  - \($0)" })
+            }
         }
         if let settings {
             md.append("")
@@ -484,6 +491,7 @@ enum ProblemReport {
                 "thisLaunch": f.startupOutcome ?? NSNull(),
                 "moveToIncludedPsyNeuView": f.moveOutcome ?? NSNull(),
                 "steps": f.steps.map { ["step": $0.title, "status": $0.status] },
+                "startupTimes": f.startupTimes,
             ] as [String: Any]
         }
         if r.included.contains(.system) {
@@ -514,6 +522,10 @@ enum ProblemReport {
             if !f.steps.isEmpty {
                 lines.append("Last start, step by step:")
                 lines.append(contentsOf: f.steps.map { "  \($0.title): \($0.status)" })
+            }
+            if !f.startupTimes.isEmpty {
+                lines.append("Startup times on this Mac:")
+                lines.append(contentsOf: f.startupTimes.map { "  \($0)" })
             }
             return lines.joined(separator: "\n")
         case .settings:
@@ -852,6 +864,7 @@ enum ProblemReport {
         c.macOSVersion = r(f.macOSVersion)
         c.macModel = r(f.macModel)
         c.pagePreferenceKeys = f.pagePreferenceKeys.map(r)
+        c.startupTimes = f.startupTimes.map(r)
         return c
     }
 
