@@ -279,6 +279,28 @@ final class StagedUpdateTests: XCTestCase {
         XCTAssertTrue(world.feedRequests.isEmpty)
     }
 
+    /// The installer starts when the app quits, so a quit or a Restart that
+    /// comes while it is being removed waits for that to finish.
+    func testAQuitOrRestartDuringAWithdrawWaitsForIt() {
+        let world = World()
+        let (c, _) = make(world)
+        var installed = 0
+        c.didStage(found("0.6.21-rc2")) { installed += 1 }
+        c.checkWhileStaged(reason: "hourly check")
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertTrue(c.withdrawing)
+        XCTAssertLessThanOrEqual(world.withdrawRequests[0].timeout, StagedUpdate.preQuitBudget)
+        XCTAssertFalse(c.hasStaged)
+        XCTAssertFalse(c.installNow())
+        XCTAssertEqual(installed, 0)
+        var quit = 0
+        c.checkBeforeQuit(enabled: false) { quit += 1 }
+        XCTAssertEqual(quit, 0)
+        world.withdrawRequests[0].done(true, "")
+        XCTAssertEqual(quit, 1)
+        XCTAssertFalse(c.withdrawing)
+    }
+
     // MARK: D: Restart to update
 
     func testRestartToUpdateInstallsTheWaitingVersionOnlyWhenAsked() {
