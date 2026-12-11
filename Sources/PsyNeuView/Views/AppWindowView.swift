@@ -16,6 +16,9 @@ struct AppWindowView: NSViewRepresentable {
     /// Open the page's Help ▸ Keyboard Shortcuts once it has loaded: asked for
     /// from the Help menu while no app window was open (PsyNeuView#292).
     var openShortcutsOnLoad = false
+    /// Open the page's Settings ▸ About once it has loaded: About PsyNeuView
+    /// chosen while no app window was open (#121).
+    var openAboutOnLoad = false
     /// The app's store of the page's own preferences (#218). Nil leaves the
     /// page's `localStorage` alone, as before.
     var pagePreferences: PagePreferencesStore? = nil
@@ -95,6 +98,7 @@ struct AppWindowView: NSViewRepresentable {
         context.coordinator.observeZoom(of: webView)
         context.coordinator.observeSettings(of: webView, openOnLoad: openSettingsOnLoad)
         context.coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
+        context.coordinator.observeAbout(openOnLoad: openAboutOnLoad)
 
         webView.load(URLRequest(url: url))
         return webView
@@ -138,6 +142,8 @@ struct AppWindowView: NSViewRepresentable {
         private var openSettingsPending = false
         /// Help ▸ Keyboard Shortcuts before the page has loaded, the same way.
         private var openShortcutsPending = false
+        /// About PsyNeuView before the page has loaded, the same way (#121).
+        private var openAboutPending = false
         private let pagePreferences: PagePreferencesStore?
         private let openWindow: ((URL) -> Void)?
 
@@ -263,6 +269,35 @@ struct AppWindowView: NSViewRepresentable {
             view.evaluateJavaScript(SettingsBridge.openShortcutsScript, completionHandler: nil)
         }
 
+        /// Follow About PsyNeuView for this window (#121): the page's
+        /// Settings ▸ About is the one home for About.
+        func observeAbout(openOnLoad: Bool) {
+            openAboutPending = openOnLoad
+            settingsObservers.append(NotificationCenter.default.addObserver(
+                forName: SettingsBridge.openAboutRequested, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let self, let view = self.zoomedView,
+                      note.object == nil || (note.object as? NSWindow) === view.window
+                else { return }
+                self.openAbout()
+            })
+        }
+
+        /// Ask the page to open Settings ▸ About, now or once it has loaded.
+        /// A loaded page that doesn't handle it (an older PsyNeuView) gets
+        /// the native About instead.
+        func openAbout() {
+            guard pageLoaded, let view = zoomedView, !view.isLoading else {
+                openAboutPending = true
+                return
+            }
+            openAboutPending = false
+            view.evaluateJavaScript(SettingsBridge.openAboutScript) { result, _ in
+                guard (result as? Bool) != true else { return }
+                NotificationCenter.default.post(name: SettingsBridge.aboutUnhandled, object: nil)
+            }
+        }
+
         /// Ask the page to open Settings, now or once it has loaded.
         func openSettings() {
             guard pageLoaded, let view = zoomedView, !view.isLoading else {
@@ -298,6 +333,10 @@ struct AppWindowView: NSViewRepresentable {
                     NotificationCenter.default.post(
                         name: SettingsBridge.didChange, object: nil,
                         userInfo: ["snapshot": SettingsBridge.snapshot(host)])
+                }
+                if let action = outcome.perform {
+                    // After the reply, like a switch: restarting closes this window.
+                    Task { @MainActor in host.perform(action) }
                 }
                 if let decision = outcome.switchTo {
                     // After the reply: switching closes this window.
@@ -558,6 +597,12 @@ struct AppWindowView: NSViewRepresentable {
             if openShortcutsPending {
                 openShortcutsPending = false
                 webView.evaluateJavaScript(SettingsBridge.openShortcutsScript, completionHandler: nil)
+            }
+            if openAboutPending {
+                // Flag and event: the page may not have mounted yet, and reads
+                // the flag when it does.
+                openAboutPending = false
+                webView.evaluateJavaScript(SettingsBridge.openAboutScript, completionHandler: nil)
             }
             // After the page loads, inject a script that retries the demos fetch.
             // The frontend's initial fetch may have failed silently if the backend

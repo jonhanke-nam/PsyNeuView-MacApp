@@ -71,6 +71,18 @@ final class SettingsBridgeTests: XCTestCase {
             AppUpdateWatch.justUpdatedValue(version: updatedTo, notesVersion: "", notesURL: "")
         }
         func dismissJustUpdated() { updatedTo = nil }
+        // Actions (#121)
+        var facts = SettingsBridge.ActionFacts()
+        var performed: [SettingsBridge.Action] = []
+        func refusal(for action: SettingsBridge.Action) -> String? {
+            SettingsBridge.refusal(for: action, facts: facts)
+        }
+        func perform(_ action: SettingsBridge.Action) { performed.append(action) }
+        var aboutLines = ["PsyNeuView app 0.6.21", "PsyNeuView 0.6.28, included with this app",
+                          "PsyNeuLink 0.21.0.0, installed from GitHub devel"]
+        func versionReportLines() -> [String] { aboutLines }
+        var startupSummary: String? = "Startup: usually 6.1 s on this Mac (30 starts)"
+        func startupTimesSummary() -> String? { startupSummary }
     }
 
     private func reply(_ outcome: SettingsBridge.Outcome) -> [String: Any]? {
@@ -422,5 +434,125 @@ final class SettingsBridgeTests: XCTestCase {
         snap = try XCTUnwrap(reply(SettingsBridge.handle(["op": "dismissJustUpdated"], host: host)))
         XCTAssertTrue(snap["justUpdated"] is NSNull)
         XCTAssertTrue(SettingsBridge.broadcastOps.isSuperset(of: ["set", "answerAutoInstallOffer", "dismissJustUpdated"]))
+    }
+
+    // MARK: Actions for the page's own controls (#121)
+
+    func testEveryActionIsAdvertisedInTheSnapshot() throws {
+        let snap = try XCTUnwrap(reply(SettingsBridge.handle(["op": "get"], host: FakeHost())))
+        XCTAssertEqual(snap["actions"] as? [String], SettingsBridge.Action.allCases.map(\.rawValue))
+        XCTAssertEqual(Set(SettingsBridge.Action.allCases.map(\.rawValue)), [
+            "checkNow", "restartPsyNeuView", "openLogs", "startReport", "runSetupWizard",
+            "switchBranch", "pullCheckout", "runSelfCheck", "openAPIDocs", "copyBackendURL",
+            "revealRepo", "openRepoInEditor", "copyDiagnostics",
+        ])
+    }
+
+    /// An action is handed back to run after the reply, never run inside it:
+    /// restarting closes the window that asked.
+    func testAnActionRunsAfterTheReply() throws {
+        let host = FakeHost()
+        for op in ["checkNow", "restartPsyNeuView", "openLogs", "startReport", "runSetupWizard"] {
+            let outcome = SettingsBridge.handle(["op": op], host: host)
+            let r = try XCTUnwrap(reply(outcome), op)
+            XCTAssertEqual(r["op"] as? String, op)
+            XCTAssertEqual(r["started"] as? Bool, true)
+            XCTAssertEqual(outcome.perform?.rawValue, op)
+        }
+        XCTAssertTrue(host.performed.isEmpty, "the routing runs it, after replying")
+    }
+
+    func testDeveloperActionsNeedDeveloperMode() throws {
+        let host = FakeHost()
+        let developer = SettingsBridge.Action.allCases.filter(\.developerOnly)
+        XCTAssertEqual(developer.count, 8)
+        for action in developer {
+            let outcome = SettingsBridge.handle(["op": action.rawValue], host: host)
+            XCTAssertEqual(failure(outcome), "pnvSettings: '\(action.rawValue)' needs developer mode")
+            XCTAssertNil(outcome.perform)
+        }
+        host.developerMode = true
+        for action in developer {
+            XCTAssertEqual(SettingsBridge.handle(["op": action.rawValue], host: host).perform, action)
+        }
+    }
+
+    func testAnActionThatCantRunSaysWhyAndRunsNothing() {
+        let host = FakeHost()
+        host.developerMode = true
+        host.facts.githubConnection = false
+        var outcome = SettingsBridge.handle(["op": "checkNow"], host: host)
+        XCTAssertEqual(failure(outcome)?.contains("Connect to GitHub"), true)
+        XCTAssertNil(outcome.perform)
+
+        host.facts = .init(updatesEnabled: false)
+        XCTAssertEqual(failure(SettingsBridge.handle(["op": "checkNow"], host: host)),
+                       "This test build doesn't update itself.")
+
+        host.facts = .init(bundled: true)
+        outcome = SettingsBridge.handle(["op": "switchBranch"], host: host)
+        XCTAssertEqual(failure(outcome)?.hasPrefix("PsyNeuView is included with this app"), true)
+
+        host.facts = .init(tracksGit: false)
+        XCTAssertNotNil(failure(SettingsBridge.handle(["op": "pullCheckout"], host: host)))
+
+        host.facts = .init(backendRunning: false)
+        XCTAssertNotNil(failure(SettingsBridge.handle(["op": "openAPIDocs"], host: host)))
+        XCTAssertNotNil(failure(SettingsBridge.handle(["op": "copyBackendURL"], host: host)))
+
+        host.facts = .init(hasRepo: false)
+        for op in ["restartPsyNeuView", "revealRepo", "openRepoInEditor", "switchBranch", "pullCheckout"] {
+            XCTAssertNotNil(failure(SettingsBridge.handle(["op": op], host: host)), op)
+        }
+        // These work with no checkout and no server, as their menu items do.
+        for op in ["openLogs", "startReport", "runSetupWizard", "runSelfCheck", "copyDiagnostics"] {
+            XCTAssertNotNil(SettingsBridge.handle(["op": op], host: host).perform, op)
+        }
+    }
+
+    func testVersionReportIsTheNativeAboutText() throws {
+        let host = FakeHost()
+        let r = try XCTUnwrap(reply(SettingsBridge.handle(["op": "versionReport"], host: host)))
+        XCTAssertEqual(r["lines"] as? [String], host.aboutLines)
+        XCTAssertEqual(r["text"] as? String, host.aboutLines.joined(separator: "\n"))
+    }
+
+    func testStartupTimesSummaryIsALineOrNull() throws {
+        let host = FakeHost()
+        var r = try XCTUnwrap(reply(SettingsBridge.handle(["op": "startupTimesSummary"], host: host)))
+        XCTAssertEqual(r["summary"] as? String, "Startup: usually 6.1 s on this Mac (30 starts)")
+        host.startupSummary = nil
+        r = try XCTUnwrap(reply(SettingsBridge.handle(["op": "startupTimesSummary"], host: host)))
+        XCTAssertTrue(r["summary"] is NSNull)
+    }
+
+    func testActionsAreNotBroadcast() {
+        for action in SettingsBridge.Action.allCases {
+            XCTAssertFalse(SettingsBridge.broadcastOps.contains(action.rawValue))
+        }
+    }
+
+    // MARK: One home for About (#121)
+
+    /// About PsyNeuView opens the page's Settings ▸ About whenever the server
+    /// is up; the native window only when it isn't.
+    func testAboutGoesToThePageWhenTheServerIsUp() {
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: true, hasAppWindow: true), .page)
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: true, hasAppWindow: false), .newWindow)
+    }
+
+    func testAboutIsNativeWhenTheServerIsDown() {
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: false, hasAppWindow: true), .native)
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: false, hasAppWindow: false), .native)
+    }
+
+    func testAboutIsDeliveredLikeSettingsAndAsksWhetherThePageTookIt() {
+        XCTAssertEqual(SettingsBridge.openAboutEvent, "pnv:open-about")
+        let script = SettingsBridge.openAboutScript
+        XCTAssertTrue(script.hasPrefix("window.__pnvOpenAboutRequested = true;"))
+        XCTAssertTrue(script.contains("\"pnv:open-about\""))
+        // Evaluates to whether the page handles it, so an older page falls
+        // back to the native window.
+        XCTAssertTrue(script.hasSuffix("!!window.__pnvHandlesOpenAbout;"))
     }
 }

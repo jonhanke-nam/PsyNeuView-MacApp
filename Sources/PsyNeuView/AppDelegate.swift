@@ -197,6 +197,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             self.sparkleUpdater.checkForUpdates(nil)
         }
+        // The page's own controls for native menu items (#121): each runs
+        // the method its menu item runs, nothing new.
+        settingsHost.log = { [weak self] line in self?.logCollector.add(line, source: .system) }
+        settingsHost.actionRefusal = { [weak self] action in
+            guard let self else { return "PsyNeuView is quitting." }
+            return SettingsBridge.refusal(for: action, facts: self.bridgeActionFacts())
+        }
+        settingsHost.onAction = { [weak self] action in self?.performBridgeAction(action) }
+        settingsHost.readVersionReport = { [weak self] in self?.aboutLines() ?? [] }
+        // A page that didn't take About PsyNeuView (an older PsyNeuView): the
+        // native window, so the menu item never does nothing (#121).
+        NotificationCenter.default.addObserver(
+            forName: SettingsBridge.aboutUnhandled, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showNativeAbout() }
+        }
         settingsHost.onSyncPsyNeuLinkSource = { [weak self] in
             guard let self else { return }
             self.reconcilePsyNeuLinkRecord(repoPath: self.appState.repoPath ?? self.preferences.repoPath)
@@ -1556,7 +1572,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
     }
 
+    /// PsyNeuView ▸ About PsyNeuView. One home for About (PsyNeuView#729,
+    /// #121): the page's Settings ▸ About whenever the server is up, which
+    /// has everything the native window has and more. The native window is
+    /// only the fallback when the server isn't running (or a PsyNeuView from
+    /// before Settings ▸ About took the event).
     @objc func showAbout() {
+        let window = appWindows.first(where: { $0 === NSApp.keyWindow }) ?? appWindows.last
+        let running = appState.backendPort > 0 && appState.backendStatus == .running
+        switch SettingsBridge.aboutRoute(serverRunning: running, hasAppWindow: window != nil) {
+        case .page:
+            guard let window else { return }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: SettingsBridge.openAboutRequested, object: window)
+        case .newWindow:
+            openAboutWhenWindowOpens = true
+            showAppWindow()
+        case .native:
+            showNativeAbout()
+        }
+    }
+
+    /// The native About window (#57): the fallback when there is no page.
+    func showNativeAbout() {
+        // Our own window rather than orderFrontStandardAboutPanel, so the text
+        // can be resized and pinched. The standard panel is fixed-size and
+        // ignores magnification (#128).
+        //
+        // This supersedes the font bump from #129: that enlarged the text in
+        // the standard panel, which was the right small fix at the time. This
+        // window sets its own sizes and they scale with the zoom.
+        aboutWindowController.show(lines: aboutLines())
+    }
+
+    /// About's lines: also what Settings ▸ About's Copy versions copies
+    /// (#121), so the two never say different things.
+    func aboutLines() -> [String] {
         let bundle = Bundle.main
         let appVersion = bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
         let appBuild = bundle.infoDictionary?["CFBundleVersion"] as? String
@@ -1582,7 +1634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 inVenv: repo.appendingPathComponent("backend/.venv"))
         }
 
-        let lines = VersionReport.aboutLines(
+        return VersionReport.aboutLines(
             appVersion: appVersion,
             appBuild: appBuild,
             psyNeuViewVersion: psyNeuViewVersion,
@@ -1598,15 +1650,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             appBuildDate: VersionReport.buildDate(),
             psyNeuViewReleased: psyNeuViewReleased
         )
+    }
 
-        // Our own window rather than orderFrontStandardAboutPanel, so the text
-        // can be resized and pinched. The standard panel is fixed-size and
-        // ignores magnification (#128).
-        //
-        // This supersedes the font bump from #129: that enlarged the text in
-        // the standard panel, which was the right small fix at the time. This
-        // window sets its own sizes and they scale with the zoom.
-        aboutWindowController.show(lines: lines)
+    // MARK: - Actions the page asks for (#121)
+
+    /// What decides whether a page action can run now: the same things that
+    /// grey out or hide its menu item.
+    private func bridgeActionFacts() -> SettingsBridge.ActionFacts {
+        let repo = preferences.repoPath
+        return SettingsBridge.ActionFacts(
+            updatesEnabled: AppIdentity.current.updatesEnabled,
+            githubConnection: preferences.githubConnection,
+            hasRepo: repo != nil,
+            tracksGit: repo.map(Updater.tracksUpdatesWithGit(repoPath:)) ?? false,
+            bundled: usingBundledPsyNeuView,
+            backendRunning: appState.backendPort > 0)
+    }
+
+    /// Run what the menu item runs. Check now is App menu ▸ Check for App
+    /// Updates…, through the same entry point, so the updater's own behavior
+    /// (and any change to it) applies to both.
+    private func performBridgeAction(_ action: SettingsBridge.Action) {
+        switch action {
+        case .checkNow: checkForAppUpdates()
+        case .restartPsyNeuView: restartServices()
+        case .openLogs: showLogWindow()
+        case .startReport: showReportProblem()
+        case .runSetupWizard: showSetupWizard()
+        case .switchBranch: showBranchPicker()
+        case .pullCheckout: checkForUpdates()
+        case .runSelfCheck: runSelfCheck()
+        case .openAPIDocs: openAPIDocs()
+        case .copyBackendURL: copyBackendURL()
+        case .revealRepo: revealRepoInFinder()
+        case .openRepoInEditor: openRepoInEditor()
+        case .copyDiagnostics: copyDiagnostics()
+        }
     }
 
     /// Open a window immediately, before the backend is up, so a finished setup
@@ -1829,13 +1908,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func openAppWindow(url: URL) {
         let settingsWanted = openSettingsWhenWindowOpens
         let shortcutsWanted = openShortcutsWhenWindowOpens
+        let aboutWanted = openAboutWhenWindowOpens
         let webView = AppWindowView(
             url: url, settingsHost: settingsHost, openSettingsOnLoad: settingsWanted,
-            openShortcutsOnLoad: shortcutsWanted,
+            openShortcutsOnLoad: shortcutsWanted, openAboutOnLoad: aboutWanted,
             pagePreferences: pagePreferences,
             openWindow: { [weak self] in self?.openAppWindow(url: $0) })
         openSettingsWhenWindowOpens = false
         openShortcutsWhenWindowOpens = false
+        openAboutWhenWindowOpens = false
         let hostingView = NSHostingView(rootView: webView)
 
         // The app window: it hosts PsyNeuView's React UI, where all other UI lives (PsyNeuView-archive#1279).
@@ -2169,6 +2250,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Help ▸ Keyboard Shortcuts chosen before any app window could open; the
     /// reference opens in the first one (PsyNeuView#292).
     private var openShortcutsWhenWindowOpens = false
+
+    /// About PsyNeuView chosen while the server was up but no app window was
+    /// open; Settings ▸ About opens in the next one (#121).
+    private var openAboutWhenWindowOpens = false
 
     /// Help ▸ Keyboard Shortcuts opens PsyNeuView's own reference in the app
     /// window (PsyNeuView#292), routed like Settings… ⌘,: there is no native
