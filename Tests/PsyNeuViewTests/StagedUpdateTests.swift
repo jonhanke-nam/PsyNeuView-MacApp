@@ -17,12 +17,14 @@ final class StagedUpdateTests: XCTestCase {
         var checks: [String] = []
         var logs: [String] = []
         var sessionInProgress = true
+        var downloads = true
         var channels: Set<String> = ["candidates"]
 
         func effects() -> StagedUpdateController.Effects {
             StagedUpdateController.Effects(
                 fetchFeed: { [unowned self] t, done in self.feedRequests.append((t, done)) },
                 withdraw: { [unowned self] t, done in self.withdrawRequests.append((t, done)) },
+                downloadsReplacement: { [unowned self] in self.downloads },
                 sessionInProgress: { [unowned self] in self.sessionInProgress },
                 startCheck: { [unowned self] reason in self.checks.append(reason) },
                 after: { [unowned self] d, block in self.timers.append((d, block)) },
@@ -111,7 +113,7 @@ final class StagedUpdateTests: XCTestCase {
         world.fireTimers()
         world.sessionInProgress = false
         world.fireTimers()
-        XCTAssertEqual(world.checks, ["replacing 0.6.21-rc2 with 0.6.21-rc3"])
+        XCTAssertEqual(world.checks, ["getting 0.6.21-rc3 in place of 0.6.21-rc2"])
 
         // Sparkle downloads rc3: that is what Restart to update installs.
         c.didStage(found("0.6.21-rc3")) { installed.append("0.6.21-rc3") }
@@ -146,7 +148,7 @@ final class StagedUpdateTests: XCTestCase {
         world.feedRequests[0].done(nil)
         XCTAssertTrue(world.withdrawRequests.isEmpty)
         XCTAssertTrue(c.hasStaged)
-        XCTAssertTrue(world.logs.last?.contains("couldn't read the update feed, kept 0.6.21-rc2") ?? false)
+        XCTAssertTrue(world.logs.last?.contains("couldn't read the list of updates, kept 0.6.21-rc2") ?? false)
     }
 
     func testIfTheWaitingUpdateCantBeWithdrawnItStaysAndSaysSo() {
@@ -156,13 +158,13 @@ final class StagedUpdateTests: XCTestCase {
         c.didStage(found("0.6.21-rc2")) { installed += 1 }
         c.checkWhileStaged(reason: "hourly check")
         world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
-        world.withdrawRequests[0].done(false, "Sparkle's installer isn't running as this user")
+        world.withdrawRequests[0].done(false, "the app couldn't remove the waiting update")
         XCTAssertTrue(c.hasStaged)
         XCTAssertNil(c.replacing)
         XCTAssertEqual(page.found?.version, "0.6.21-rc2")
         XCTAssertTrue(page.ready)
         XCTAssertTrue(world.logs.last?.contains(
-            "couldn't replace 0.6.21-rc2 (Sparkle's installer isn't running as this user), so it installs when you quit") ?? false)
+            "kept 0.6.21-rc2 (the app couldn't remove the waiting update), so it installs when you quit") ?? false)
         // Restart to update still installs what is there.
         XCTAssertTrue(c.installNow())
         XCTAssertEqual(installed, 1)
@@ -291,14 +293,107 @@ final class StagedUpdateTests: XCTestCase {
         XCTAssertTrue(c.withdrawing)
         XCTAssertLessThanOrEqual(world.withdrawRequests[0].timeout, StagedUpdate.preQuitBudget)
         XCTAssertFalse(c.hasStaged)
-        XCTAssertFalse(c.installNow())
+        XCTAssertFalse(c.installNow(), "waits for the removal")
         XCTAssertEqual(installed, 0)
         var quit = 0
-        c.checkBeforeQuit(enabled: false) { quit += 1 }
+        c.checkBeforeQuit(enabled: true) { quit += 1 }
         XCTAssertEqual(quit, 0)
         world.withdrawRequests[0].done(true, "")
         XCTAssertEqual(quit, 1)
         XCTAssertFalse(c.withdrawing)
+        // Removed: the queued Restart has nothing older to install.
+        XCTAssertEqual(installed, 0)
+        // Quitting: no check is started for the newer version.
+        world.sessionInProgress = false
+        world.fireTimers()
+        XCTAssertTrue(world.checks.isEmpty)
+    }
+
+    /// If the removal fails, a Restart chosen meanwhile installs as asked.
+    func testARestartChosenDuringAFailedWithdrawStillInstalls() {
+        let world = World()
+        let (c, _) = make(world)
+        var installed = 0
+        c.didStage(found("0.6.21-rc2")) { installed += 1 }
+        c.checkWhileStaged(reason: "hourly check")
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertFalse(c.installNow())
+        world.withdrawRequests[0].done(false, "the app couldn't remove the waiting update")
+        XCTAssertEqual(installed, 1)
+        XCTAssertTrue(c.installRequested)
+    }
+
+    /// A normal check that finds a newer version after quitting began starts
+    /// no removal: the quit goes ahead with the waiting update.
+    func testANormalCheckAnsweringDuringAQuitRemovesNothing() {
+        let world = World()
+        let (c, _) = make(world)
+        c.didStage(found("0.6.21-rc2")) {}
+        c.checkWhileStaged(reason: "hourly check")
+        var quit = 0
+        c.checkBeforeQuit(enabled: true) { quit += 1 }
+        XCTAssertEqual(world.feedRequests.count, 2)
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertTrue(world.withdrawRequests.isEmpty)
+        world.feedRequests[1].done(Self.feed([("0.6.21-rc2", "candidates")]))
+        XCTAssertEqual(quit, 1)
+        XCTAssertTrue(world.withdrawRequests.isEmpty)
+    }
+
+    /// Restart chosen while the quit check reads the list: that install is
+    /// never undone.
+    func testRestartDuringTheQuitCheckIsNeverUndone() {
+        let world = World()
+        let (c, _) = make(world)
+        var installed = 0
+        c.didStage(found("0.6.21-rc2")) { installed += 1 }
+        var quit = 0
+        c.checkBeforeQuit(enabled: true) { quit += 1 }
+        XCTAssertTrue(c.installNow())
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertTrue(world.withdrawRequests.isEmpty)
+        XCTAssertEqual(installed, 1)
+        XCTAssertEqual(quit, 1)
+    }
+
+    /// With automatic install off nothing would download the newer version,
+    /// so the waiting one is kept rather than leaving nothing.
+    func testWithAutomaticInstallOffTheWaitingUpdateIsKept() {
+        let world = World()
+        world.downloads = false
+        let (c, _) = make(world)
+        c.didStage(found("0.6.21-rc2")) {}
+        c.checkWhileStaged(reason: "hourly check")
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertTrue(world.withdrawRequests.isEmpty)
+        XCTAssertTrue(c.hasStaged)
+        XCTAssertTrue(world.logs.last?.contains("installing updates automatically is off") ?? false)
+        var quit = 0
+        c.checkBeforeQuit(enabled: true) { quit += 1 }
+        world.feedRequests[1].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertTrue(world.withdrawRequests.isEmpty)
+        XCTAssertEqual(quit, 1)
+    }
+
+    /// Check for App Updates… says what it found.
+    func testACheckThePersonAskedForSaysWhatItFound() {
+        let world = World()
+        let (c, _) = make(world)
+        c.didStage(found("0.6.21-rc3")) {}
+        var answers: [StagedUpdateController.Answer] = []
+        c.checkWhileStaged(reason: "Check for App Updates") { answers.append($0) }
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertEqual(answers.last, .init(
+            message: "PsyNeuView 0.6.21-rc3 is the newest version. It's downloaded and installs when you quit.",
+            offersRestart: true))
+        c.checkWhileStaged(reason: "Check for App Updates") { answers.append($0) }
+        world.feedRequests[1].done(nil)
+        XCTAssertEqual(answers.last?.offersRestart, true)
+        XCTAssertTrue(answers.last?.message.hasPrefix("PsyNeuView couldn't reach the update list just now.") ?? false)
+        c.checkWhileStaged(reason: "Check for App Updates") { answers.append($0) }
+        world.feedRequests[2].done(Self.feed([("0.6.21", nil)]))
+        XCTAssertEqual(answers.last?.offersRestart, false)
+        XCTAssertTrue(answers.last?.message.hasPrefix("PsyNeuView 0.6.21 is out. It's downloading") ?? false)
     }
 
     // MARK: D: Restart to update
