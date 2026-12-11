@@ -443,4 +443,19 @@ final class StartupTimesTests: XCTestCase {
         XCTAssertTrue(ProblemReport.preview(.startup, of: request, home: ReportSamples.home)
             .contains("Startup times on this Mac:"))
     }
+
+    // MARK: Settings ▸ About's startup line (#121)
+
+    func testHeadlineIsTheUsualStartOfTheMostCommonKind() {
+        XCTAssertNil(StartupTimesLog.headline([]))
+        XCTAssertNil(StartupTimesLog.headline([sample(0, outcome: .failed)]))
+        let records = [sample(0, total: 5), sample(1, total: 6), sample(2, total: 7),
+                       sample(3, context: .afterUpdate, total: 40)]
+        XCTAssertEqual(StartupTimesLog.headline(records), "Startup: usually 6.0 s on this Mac (3 starts)")
+        XCTAssertEqual(StartupTimesLog.headline([sample(0, context: .afterUpdate, total: 30)]),
+                       "Startup: usually 30.0 s after an update on this Mac (1 start)")
+        // A tie goes to the plain start.
+        XCTAssertEqual(StartupTimesLog.headline([sample(0, total: 6), sample(1, context: .afterUpdate, total: 30)]),
+                       "Startup: usually 6.0 s on this Mac (1 start)")
+    }
 }
