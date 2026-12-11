@@ -28,6 +28,9 @@ enum MenuShortcuts {
     static let updateCode = Binding("u")
     static let settings = Binding(",")
     static let quit = Binding("q")
+    // The standard macOS Hide items (PsyNeuView#729); the web app claims neither.
+    static let hide = Binding("h")
+    static let hideOthers = Binding("h", [.command, .option])
     // File
     static let newWindow = Binding("n")
     static let closeWindow = Binding("w")
@@ -56,7 +59,7 @@ enum MenuShortcuts {
 
     /// Everything the menu claims.
     static let all: [Binding] = [
-        updateCode, settings, quit,
+        updateCode, settings, quit, hide, hideOthers,
         newWindow, closeWindow,
         cut, copy, paste, selectAll,
         startServices, restartServices,

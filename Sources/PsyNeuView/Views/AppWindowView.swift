@@ -19,6 +19,9 @@ struct AppWindowView: NSViewRepresentable {
     /// Open the page's Settings ▸ About once it has loaded: About PsyNeuView
     /// chosen while no app window was open (#121).
     var openAboutOnLoad = false
+    /// Page commands chosen from a native menu while no app window was open
+    /// (PsyNeuView#729), run once the page has loaded.
+    var pageCommandsOnLoad: Set<SettingsBridge.PageCommand> = []
     /// The app's store of the page's own preferences (#218). Nil leaves the
     /// page's `localStorage` alone, as before.
     var pagePreferences: PagePreferencesStore? = nil
@@ -99,6 +102,7 @@ struct AppWindowView: NSViewRepresentable {
         context.coordinator.observeSettings(of: webView, openOnLoad: openSettingsOnLoad)
         context.coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
         context.coordinator.observeAbout(openOnLoad: openAboutOnLoad)
+        context.coordinator.observePageCommands(pending: pageCommandsOnLoad)
 
         webView.load(URLRequest(url: url))
         return webView
@@ -144,6 +148,8 @@ struct AppWindowView: NSViewRepresentable {
         private var openShortcutsPending = false
         /// About PsyNeuView before the page has loaded, the same way (#121).
         private var openAboutPending = false
+        /// Page commands asked for before the page loaded (PsyNeuView#729).
+        private var pageCommandsPending: Set<SettingsBridge.PageCommand> = []
         private let pagePreferences: PagePreferencesStore?
         private let openWindow: ((URL) -> Void)?
 
@@ -295,6 +301,36 @@ struct AppWindowView: NSViewRepresentable {
             view.evaluateJavaScript(SettingsBridge.openAboutScript) { result, _ in
                 guard (result as? Bool) != true else { return }
                 NotificationCenter.default.post(name: SettingsBridge.aboutUnhandled, object: nil)
+            }
+        }
+
+        /// Follow the native menus' page commands for this window (PsyNeuView#729).
+        func observePageCommands(pending: Set<SettingsBridge.PageCommand>) {
+            pageCommandsPending = pending
+            settingsObservers.append(NotificationCenter.default.addObserver(
+                forName: SettingsBridge.pageCommandRequested, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let self, let view = self.zoomedView,
+                      note.object == nil || (note.object as? NSWindow) === view.window,
+                      let raw = note.userInfo?["command"] as? String,
+                      let command = SettingsBridge.PageCommand(rawValue: raw)
+                else { return }
+                self.runPageCommand(command)
+            })
+        }
+
+        /// Send the page a command, now or once it has loaded. A loaded page
+        /// that doesn't handle it gets the native fallback.
+        func runPageCommand(_ command: SettingsBridge.PageCommand) {
+            guard pageLoaded, let view = zoomedView, !view.isLoading else {
+                pageCommandsPending.insert(command)
+                return
+            }
+            view.evaluateJavaScript(SettingsBridge.pageCommandScript(command)) { result, _ in
+                guard (result as? Bool) != true else { return }
+                NotificationCenter.default.post(
+                    name: SettingsBridge.pageCommandUnhandled, object: nil,
+                    userInfo: ["command": command.rawValue])
             }
         }
 
@@ -598,6 +634,11 @@ struct AppWindowView: NSViewRepresentable {
                 openShortcutsPending = false
                 webView.evaluateJavaScript(SettingsBridge.openShortcutsScript, completionHandler: nil)
             }
+            for command in pageCommandsPending {
+                // Flag and event: the page reads the flag when it mounts.
+                webView.evaluateJavaScript(SettingsBridge.pageCommandScript(command), completionHandler: nil)
+            }
+            pageCommandsPending.removeAll()
             if openAboutPending {
                 // Flag and event: the page may not have mounted yet, and reads
                 // the flag when it does.

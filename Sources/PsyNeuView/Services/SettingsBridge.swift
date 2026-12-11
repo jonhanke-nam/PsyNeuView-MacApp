@@ -188,7 +188,10 @@ protocol SettingsBridgeHost: AnyObject {
 ///   Help ▸ Keyboard Shortcuts (PsyNeuView#292); `pnv:open-about` for
 ///   PsyNeuView ▸ About PsyNeuView, whenever the server is up (#121; the
 ///   page sets `window.__pnvHandlesOpenAbout` so an older page falls back to
-///   the native About); `pnv:app-update-ready`
+///   the native About); `pnv:restart-psyneuview`, `pnv:restart-engine` and
+///   `pnv:open-tutorials` for the native menus' items that run the page's
+///   commands (PageCommand; flags `__pnvMenuRequests` / `__pnvMenuHandles`);
+///   `pnv:app-update-ready`
 ///   (detail: { version }) when an update has downloaded and installs on
 ///   quit (#79).
 ///
@@ -236,7 +239,35 @@ enum SettingsBridge {
     /// it): the native About window opens instead.
     static let aboutUnhandled = Notification.Name("PsyNeuView.webAboutUnhandled")
 
-    /// Where About PsyNeuView opens.
+    /// Native menu items that run the page's own commands (PsyNeuView#729):
+    /// the PsyNeuView menu's Restart PsyNeuView (the page asks about unsaved
+    /// changes first, then calls `restartPsyNeuView`) and Restart Model
+    /// Engine, and Tutorials and Walkthroughs in the Help and Tutorials menus.
+    /// Each is a window event the page listens for (its
+    /// `utils/macMenuCommands.ts`), delivered like ⌘,.
+    enum PageCommand: String, CaseIterable, Sendable {
+        case restartPsyNeuView = "pnv:restart-psyneuview"
+        case restartEngine = "pnv:restart-engine"
+        case openTutorials = "pnv:open-tutorials"
+    }
+
+    /// Posted by a menu item for a page command; the object is the window,
+    /// userInfo["command"] the PageCommand's raw value.
+    static let pageCommandRequested = Notification.Name("PsyNeuView.pageCommand")
+    /// Posted when a loaded page didn't take a page command (a PsyNeuView from
+    /// before it); userInfo["command"]. The app does the native thing instead.
+    static let pageCommandUnhandled = Notification.Name("PsyNeuView.pageCommandUnhandled")
+
+    /// Sets the request flag, sends the event, and evaluates to whether the
+    /// page handles it (`__pnvMenuHandles`), so an older page is noticed.
+    static func pageCommandScript(_ command: PageCommand) -> String {
+        let name = quoted(command.rawValue)
+        return "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\(name)] = true; "
+            + eventScript(command.rawValue)
+            + " !!(window.__pnvMenuHandles || {})[\(name)];"
+    }
+
+    /// Where About PsyNeuView, or a page command, goes.
     enum AboutRoute: Equatable {
         /// Settings ▸ About in this open window.
         case page

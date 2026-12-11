@@ -206,6 +206,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         settingsHost.onAction = { [weak self] action in self?.performBridgeAction(action) }
         settingsHost.readVersionReport = { [weak self] in self?.aboutLines() ?? [] }
+        // A page that didn't take a menu's page command (an older PsyNeuView):
+        // the native thing instead (#729).
+        NotificationCenter.default.addObserver(
+            forName: SettingsBridge.pageCommandUnhandled, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let raw = note.userInfo?["command"] as? String,
+                  let command = SettingsBridge.PageCommand(rawValue: raw) else { return }
+            MainActor.assumeIsolated { self?.nativePageCommand(command) }
+        }
         // A page that didn't take About PsyNeuView (an older PsyNeuView): the
         // native window, so the menu item never does nothing (#121).
         NotificationCenter.default.addObserver(
@@ -531,10 +540,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
-        // App menu
+        // App menu. Item for item the page's PsyNeuView ▾ (PsyNeuView#729,
+        // owner 2026-12-11): About, Check for Updates…, Settings…, a divider,
+        // Restart PsyNeuView, Restart Model Engine; then the standard macOS
+        // items. About, Settings and the restarts route to the page; About is
+        // native only when there is no page.
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About \(AppIdentity.current.displayName)", action: #selector(showAbout), keyEquivalent: "")
-        appMenu.addItem(.separator())
         // The two update items. They act on different things — Sparkle replaces
         // the application, the other pulls the checkout the application runs —
         // and under the same word they read as one offer, which is how an
@@ -566,6 +578,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenu.delegate = self
         // Opens PsyNeuView's own Settings in the app window (#200).
         addItem(to: appMenu, title: "Settings…", action: #selector(showSettings), binding: MenuShortcuts.settings)
+        appMenu.addItem(.separator())
+        // The page asks about unsaved changes first, then has the app restart
+        // (#121's restartPsyNeuView); with no page, the app restarts directly.
+        addItem(to: appMenu, title: "Restart PsyNeuView", action: #selector(restartPsyNeuViewFromMenu))
+        addItem(to: appMenu, title: "Restart Model Engine", action: #selector(restartModelEngineFromMenu))
 
         // The checkout update is a developer item (#214): checkouts are pulled
         // at every launch, so it only matters mid-session to someone working
@@ -586,6 +603,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         codeUpdateDeveloperItems = [developerSeparator, developerHeader, codeUpdateItem]
         refreshCodeUpdateVisibility()
 
+        // The standard macOS items: Services, Hide, Hide Others, Show All.
+        appMenu.addItem(.separator())
+        let macServicesMenu = NSMenu(title: "Services")
+        let macServicesItem = appMenu.addItem(withTitle: "Services", action: nil, keyEquivalent: "")
+        macServicesItem.submenu = macServicesMenu
+        NSApp.servicesMenu = macServicesMenu
+        appMenu.addItem(.separator())
+        addItem(to: appMenu, title: "Hide PsyNeuView", action: #selector(NSApplication.hide(_:)), binding: MenuShortcuts.hide)
+        addItem(to: appMenu, title: "Hide Others",
+                action: #selector(NSApplication.hideOtherApplications(_:)), binding: MenuShortcuts.hideOthers)
+        addItem(to: appMenu, title: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)))
         appMenu.addItem(.separator())
         addItem(to: appMenu, title: "Quit PsyNeuView", action: #selector(quitApp), binding: MenuShortcuts.quit)
         let appMenuItem = NSMenuItem()
@@ -641,6 +669,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viewMenuItem.submenu = viewMenu
         mainMenu.addItem(viewMenuItem)
 
+        // Tutorials, as in the page's menu bar (PsyNeuView#729): it opens the
+        // page's own Tutorials menu, where the walkthroughs are. Listing them
+        // here natively is MacApp#110's.
+        let tutorialsMenu = NSMenu(title: "Tutorials")
+        addItem(to: tutorialsMenu, title: "Tutorials and Walkthroughs…", action: #selector(showTutorials))
+        let tutorialsMenuItem = NSMenuItem()
+        tutorialsMenuItem.submenu = tutorialsMenu
+        mainMenu.addItem(tutorialsMenuItem)
+
         // Services menu
         let servicesMenu = NSMenu(title: "Services")
         // Cmd+Ctrl rather than bare Cmd (#123). These took Cmd+S, Cmd+X and
@@ -686,8 +723,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Report a Problem works even when PsyNeuView won't start: its screen
         // is in the Logs window (#202, PsyNeuView-archive#1279). Neither has a
         // key equivalent, so MenuShortcuts has nothing to declare for them.
+        // In the page's Help order (PsyNeuView#729): Tutorials first, a
+        // divider, then Keyboard Shortcuts, View Logs, Report a Problem….
         let helpMenu = NSMenu(title: "Help")
+        addItem(to: helpMenu, title: "Tutorials and Walkthroughs", action: #selector(showTutorials))
+        helpMenu.addItem(NSMenuItem.separator())
         addItem(to: helpMenu, title: "Keyboard Shortcuts", action: #selector(showKeyboardShortcuts))
+        // ⌘L stays on Development ▸ View Logs: one item owns the key.
+        addItem(to: helpMenu, title: "View Logs", action: #selector(showLogWindow))
         addItem(to: helpMenu, title: "Report a Problem…", action: #selector(showReportProblem))
         let helpMenuItem = NSMenuItem()
         helpMenuItem.submenu = helpMenu
@@ -1594,6 +1637,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: - Native menu items that run the page's commands (PsyNeuView#729)
+
+    /// Page commands chosen before any app window could open; run in the next one.
+    private var pageCommandsWhenWindowOpens: Set<SettingsBridge.PageCommand> = []
+
+    /// Send the page a command, as About and Settings are sent: to the open
+    /// window, or a new one when the server is up but none is open, or
+    /// `native` when there is no page.
+    private func routeToPage(_ command: SettingsBridge.PageCommand, native: () -> Void) {
+        let window = appWindows.first(where: { $0 === NSApp.keyWindow }) ?? appWindows.last
+        let running = appState.backendPort > 0 && appState.backendStatus == .running
+        switch SettingsBridge.aboutRoute(serverRunning: running, hasAppWindow: window != nil) {
+        case .page:
+            guard let window else { return }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(
+                name: SettingsBridge.pageCommandRequested, object: window,
+                userInfo: ["command": command.rawValue])
+        case .newWindow:
+            pageCommandsWhenWindowOpens.insert(command)
+            showAppWindow()
+        case .native:
+            native()
+        }
+    }
+
+    /// What a page command does without a page that takes it.
+    private func nativePageCommand(_ command: SettingsBridge.PageCommand) {
+        switch command {
+        case .restartPsyNeuView:
+            // No page holds unsaved edits: restart, as the menu always did.
+            restartServices()
+        case .restartEngine:
+            logCollector.add("The model engine starts with the PsyNeuView server.", source: .system)
+            showLogWindow()
+        case .openTutorials:
+            logCollector.add("Tutorials open in the PsyNeuView window once it has started.", source: .system)
+            startingWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    /// PsyNeuView ▸ Restart PsyNeuView: the page asks about unsaved changes first.
+    @objc func restartPsyNeuViewFromMenu() {
+        logCollector.add("Restart PsyNeuView chosen from the menu.", source: .system)
+        routeToPage(.restartPsyNeuView) { nativePageCommand(.restartPsyNeuView) }
+    }
+
+    /// PsyNeuView ▸ Restart Model Engine: the page's own Restart model engine.
+    @objc func restartModelEngineFromMenu() {
+        routeToPage(.restartEngine) { nativePageCommand(.restartEngine) }
+    }
+
+    /// Help and Tutorials ▸ Tutorials and Walkthroughs: the page's Tutorials menu.
+    @objc func showTutorials() {
+        routeToPage(.openTutorials) { nativePageCommand(.openTutorials) }
+    }
+
     /// The native About window (#57): the fallback when there is no page.
     func showNativeAbout() {
         // Our own window rather than orderFrontStandardAboutPanel, so the text
@@ -1909,14 +2011,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settingsWanted = openSettingsWhenWindowOpens
         let shortcutsWanted = openShortcutsWhenWindowOpens
         let aboutWanted = openAboutWhenWindowOpens
+        let commandsWanted = pageCommandsWhenWindowOpens
         let webView = AppWindowView(
             url: url, settingsHost: settingsHost, openSettingsOnLoad: settingsWanted,
             openShortcutsOnLoad: shortcutsWanted, openAboutOnLoad: aboutWanted,
+            pageCommandsOnLoad: commandsWanted,
             pagePreferences: pagePreferences,
             openWindow: { [weak self] in self?.openAppWindow(url: $0) })
         openSettingsWhenWindowOpens = false
         openShortcutsWhenWindowOpens = false
         openAboutWhenWindowOpens = false
+        pageCommandsWhenWindowOpens = []
         let hostingView = NSHostingView(rootView: webView)
 
         // The app window: it hosts PsyNeuView's React UI, where all other UI lives (PsyNeuView-archive#1279).

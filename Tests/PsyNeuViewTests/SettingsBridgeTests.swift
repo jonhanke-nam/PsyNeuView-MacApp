@@ -573,4 +573,28 @@ final class SettingsBridgeTests: XCTestCase {
         // back to the native window.
         XCTAssertTrue(script.hasSuffix("!!window.__pnvHandlesOpenAbout;"))
     }
+
+    // MARK: The native menus' page commands (PsyNeuView#729)
+
+    /// The event names the page listens for (utils/macMenuCommands.ts).
+    func testPageCommandsUseThePagesEventNames() {
+        XCTAssertEqual(SettingsBridge.PageCommand.allCases.map(\.rawValue),
+                       ["pnv:restart-psyneuview", "pnv:restart-engine", "pnv:open-tutorials"])
+    }
+
+    func testAPageCommandSetsItsFlagSendsItsEventAndAsksWhetherThePageTookIt() {
+        let script = SettingsBridge.pageCommandScript(.restartEngine)
+        XCTAssertTrue(script.hasPrefix(
+            "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\"pnv:restart-engine\"] = true;"))
+        XCTAssertTrue(script.contains("new CustomEvent(\"pnv:restart-engine\""))
+        XCTAssertTrue(script.hasSuffix("!!(window.__pnvMenuHandles || {})[\"pnv:restart-engine\"];"))
+    }
+
+    /// Page commands route like About: the page when the server is up, a new
+    /// window when none is open, and the native fallback when it is down.
+    func testPageCommandsRouteLikeAbout() {
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: true, hasAppWindow: true), .page)
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: true, hasAppWindow: false), .newWindow)
+        XCTAssertEqual(SettingsBridge.aboutRoute(serverRunning: false, hasAppWindow: true), .native)
+    }
 }
