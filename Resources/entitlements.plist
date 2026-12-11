@@ -17,5 +17,12 @@
 	-->
 	<key>com.apple.security.cs.disable-library-validation</key>
 	<true/>
+	<!--
+	  Press-to-talk dictation (PsyNeuView#617). Under the hardened runtime
+	  the microphone needs this entitlement as well as the user's permission;
+	  speech is recognised on this Mac only (SpeechBridge).
+	-->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 </dict>
 </plist>

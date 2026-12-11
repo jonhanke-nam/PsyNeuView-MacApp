@@ -22,6 +22,10 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<false/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>PsyNeuView listens only while you hold or click the microphone button to dictate. Your speech is turned into text on this Mac; no audio is kept or sent anywhere.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>PsyNeuView turns your dictation into text with Apple's speech recognition, on this Mac only. Nothing you say is sent to Apple or anyone else.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>SUAllowsAutomaticUpdates</key>
