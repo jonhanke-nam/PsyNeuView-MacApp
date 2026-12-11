@@ -129,6 +129,26 @@ enum AppUpdateWatch {
     /// notices a release published minutes ago.
     static let launchCheckDelay: TimeInterval = 5
 
+    /// A second launch check, about 3 minutes in (#120). GitHub Pages can
+    /// serve the feed from before a release for up to 10 minutes after it,
+    /// so a relaunch soon after a release could read the old feed at 5 s and
+    /// then wait an hour; this catches it.
+    static let secondLaunchCheckDelay: TimeInterval = 180
+
+    /// Every check scheduled at launch: when, and what the log calls it.
+    static let launchChecks: [(delay: TimeInterval, reason: String)] = [
+        (launchCheckDelay, "launch check"),
+        (secondLaunchCheckDelay, "second launch check"),
+    ]
+
+    /// The feed address Sparkle reads (#120): the app's `SUFeedURL` with a
+    /// cache-buster, so GitHub Pages' cache never answers with an old feed.
+    /// Nil without a feed (the test app): Sparkle's own default, which is none.
+    static func feedURLString(info: [String: Any]?, now: Date = Date()) -> String? {
+        guard let base = info?["SUFeedURL"] as? String, !base.isEmpty else { return nil }
+        return StagedUpdate.cacheBustedFeedURL(base, now: now)
+    }
+
     // MARK: The app is the only scheduler (#81)
 
     /// The app's own record of whether it looks for updates on its own (at
@@ -270,6 +290,11 @@ final class AppUpdateObserver: NSObject, SPUUpdaterDelegate {
                 NSLocalizedDescriptionKey: "PsyNeuView schedules its own update checks.",
             ])
         }
+    }
+
+    /// The feed, cache-busted at every check (#120).
+    func feedURLString(for updater: SPUUpdater) -> String? {
+        AppUpdateWatch.feedURLString(info: Bundle.main.infoDictionary)
     }
 
     func allowedChannels(for updater: SPUUpdater) -> Set<String> {

@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The two App-menu update items, retitled each time the menu opens so
     /// each shows what it acts on. (#167)
     private var appUpdateItem: NSMenuItem?
+    /// "Restart to update to X" (#120): shown only while a downloaded update
+    /// waits to install on quit. Offered, never automatic.
+    private var restartToUpdateItem: NSMenuItem?
     private var codeUpdateItem: NSMenuItem?
     /// The checkout item is a developer item (#214): it and its "Developer"
     /// header and separator are hidden together outside developer mode.
@@ -75,6 +78,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Hears what Sparkle's checks find, so the page can say an update is
     /// waiting (#6). Kept here: Sparkle holds its delegate weakly.
     private let appUpdateObserver = AppUpdateObserver()
+
+    /// The downloaded update waiting to install on quit, and replacing it
+    /// with a newer one (#120). Nil in the test app.
+    private var stagedUpdate: StagedUpdateController?
+    /// Why the last Sparkle check ran, for the line that logs what it found.
+    private var lastCheckReason = "check"
 
     // Tracks whether the setup wizard completed successfully (user clicked Launch)
     private var setupCompleted = false
@@ -170,9 +179,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, AppIdentity.current.updatesEnabled else { return }
             // A quiet check: no window. A found candidate (or none, after
             // turning it off) reaches the page through onChange below.
+            // Not while an update waits: Sparkle refuses then (#120).
+            guard !self.sparkleUpdater.updater.sessionInProgress else { return }
+            self.lastCheckReason = "release candidates turned \(self.preferences.receiveReleaseCandidates ? "on" : "off")"
             self.sparkleUpdater.updater.checkForUpdateInformation()
         }
-        settingsHost.onInstallAppUpdate = { [weak self] in self?.sparkleUpdater.checkForUpdates(nil) }
+        settingsHost.onInstallAppUpdate = { [weak self] in
+            guard let self else { return }
+            // Downloaded already (#120): install it; Sparkle can't be asked
+            // while its update waits.
+            if self.stagedUpdate?.installNow() == true { return }
+            if self.sparkleUpdater.updater.sessionInProgress {
+                self.logCollector.add(
+                    "Install app update: Sparkle is still checking or downloading; it says when it's ready.",
+                    source: .system)
+                return
+            }
+            self.sparkleUpdater.checkForUpdates(nil)
+        }
         settingsHost.onSyncPsyNeuLinkSource = { [weak self] in
             guard let self else { return }
             self.reconcilePsyNeuLinkRecord(repoPath: self.appState.repoPath ?? self.preferences.repoPath)
@@ -186,6 +210,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.preferences.foundUpdateVersion = found.version
                     self.preferences.foundUpdateNotesURL = found.releaseNotesURL ?? ""
                 }
+                // What this check found (#120); a download that follows
+                // logs again when it is ready.
+                self.logCollector.add(StagedUpdate.logLine(
+                    reason: self.lastCheckReason, running: AppUpdateWatch.runningVersion,
+                    staged: self.stagedUpdate?.staged?.version, found: found?.version,
+                    action: found == nil ? .none : .available), source: .system)
                 guard host.foundAppUpdate != found else { return }
                 host.foundAppUpdate = found
                 // Every open window's page hears it, as after any setting change.
@@ -426,6 +456,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Quitting with an update downloaded (#120): first a quick look at the
+    /// feed, held to `StagedUpdate.preQuitBudget` (3 s), so an older
+    /// download never installs when a newer version is out. Nothing else
+    /// waits: without a waiting update the app quits at once.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let staged = stagedUpdate, staged.hasStaged, !staged.installRequested else { return .terminateNow }
+        let enabled = appChecksForUpdates && preferences.githubConnection
+        guard enabled else { return .terminateNow }
+        staged.checkBeforeQuit(enabled: true) {
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         processManager.stopAllSync()
     }
@@ -486,6 +530,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         appMenu.addItem(appUpdateItem)
         self.appUpdateItem = appUpdateItem
+        // Restart to update to X (#120): hidden until an update has
+        // downloaded; titled when the menu opens.
+        let restartItem = NSMenuItem(title: "", action: #selector(restartToUpdate), keyEquivalent: "")
+        restartItem.target = self
+        restartItem.isHidden = true
+        appMenu.addItem(restartItem)
+        self.restartToUpdateItem = restartItem
         // Retitled on open, never rebuilt. Items created inside
         // `menuNeedsUpdate` do not exist until the menu has been opened once,
         // and a key equivalent can only fire if its item exists — which is how
@@ -661,22 +712,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsHost.readLastUpdateCheck = { [weak self] in
             self?.sparkleUpdater.updater.lastUpdateCheckDate
         }
-        appUpdateObserver.onReadyToInstall = { [weak self] found, install in
+        let staged = makeStagedUpdateController(running: running)
+        stagedUpdate = staged
+        staged.onChange = { [weak self] found, ready in
             guard let self, let host = self.settingsHost else { return }
-            MainActor.assumeIsolated {
-                host.foundAppUpdate = found
-                host.installNow = install
+            host.foundAppUpdate = found
+            // Restart to update installs the waiting update, and only it.
+            host.installNow = ready ? { [weak self] in self?.stagedUpdate?.installNow() } : nil
+            if let found {
                 self.preferences.foundUpdateVersion = found.version
                 self.preferences.foundUpdateNotesURL = found.releaseNotesURL ?? ""
-                self.logCollector.add(
-                    "App update \(found.version) is ready; it installs when you quit.", source: .system)
-                let center = NotificationCenter.default
-                center.post(name: SettingsBridge.didChange, object: nil,
-                            userInfo: ["snapshot": SettingsBridge.snapshot(host)])
+            }
+            let center = NotificationCenter.default
+            center.post(name: SettingsBridge.didChange, object: nil,
+                        userInfo: ["snapshot": SettingsBridge.snapshot(host)])
+            if ready, let found {
                 center.post(name: AppSettingsHost.updateReady, object: nil,
                             userInfo: ["version": found.version])
             }
         }
+        appUpdateObserver.onReadyToInstall = { [weak self] found, install in
+            guard let self else { return }
+            MainActor.assumeIsolated {
+                self.stagedUpdate?.didStage(found, install: install)
+            }
+        }
+    }
+
+    /// The waiting update's controller (#120), with the real effects: the
+    /// cache-busted feed, Sparkle's installer job, and Sparkle's checks.
+    private func makeStagedUpdateController(running: String) -> StagedUpdateController {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.psyneuview.macapp"
+        let effects = StagedUpdateController.Effects(
+            fetchFeed: { timeout, done in
+                guard let s = AppUpdateWatch.feedURLString(info: Bundle.main.infoDictionary),
+                      let url = URL(string: s) else { return done(nil) }
+                StagedUpdateSystem.fetchFeed(url, timeout: timeout, done: done)
+            },
+            withdraw: { timeout, done in
+                StagedUpdateSystem.withdrawInstaller(
+                    label: StagedUpdate.installerJobLabel(bundleIdentifier: bundleID),
+                    timeout: timeout, done: done)
+            },
+            sessionInProgress: { [weak self] in self?.sparkleUpdater.updater.sessionInProgress ?? true },
+            startCheck: { [weak self] reason in self?.runUpdateCheck(reason: reason, askedByPerson: true) },
+            after: { delay, block in
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { block() } }
+            },
+            allowedChannels: { [weak self] in
+                AppUpdateWatch.allowedChannels(receiveCandidates: self?.preferences.receiveReleaseCandidates ?? false)
+            },
+            log: { [weak self] line in self?.logCollector.add(line, source: .system) })
+        return StagedUpdateController(running: running, effects: effects)
     }
 
     /// Ask for an update every hour while the app is open (#79), the same way
@@ -720,20 +807,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func runUpdateCheck(reason: String) {
+    /// `askedByPerson`: Check for App Updates…, or the check that follows
+    /// replacing a waiting update; it runs even with automatic checks off.
+    private func runUpdateCheck(reason: String, askedByPerson: Bool = false) {
         let updater = sparkleUpdater.updater
         let check = AppUpdateWatch.launchCheck(
             updatesEnabled: AppIdentity.current.updatesEnabled,
-            automaticChecks: appChecksForUpdates,
+            automaticChecks: appChecksForUpdates || askedByPerson,
             autoInstall: updater.automaticallyDownloadsUpdates,
             githubConnection: preferences.githubConnection)
-        if appChecksForUpdates, !preferences.githubConnection {
+        let running = AppUpdateWatch.runningVersion
+        let skip = { [weak self] (why: String) in
+            self?.logCollector.add(StagedUpdate.logLine(
+                reason: reason, running: running, staged: self?.stagedUpdate?.staged?.version,
+                found: nil, action: .skipped(why)), source: .system)
+        }
+        if (appChecksForUpdates || askedByPerson), !preferences.githubConnection {
             logCollector.add("Not checking for an app update (\(reason)): GitHub is turned off.", source: .system)
             return
         }
-        // A check the person started may already be running, and an update
-        // already downloaded needs no new check.
-        guard check != .none, !updater.sessionInProgress, settingsHost.installNow == nil else { return }
+        guard check != .none else { return }
+        // An update already downloaded (#120): Sparkle won't check while it
+        // waits, so the app reads the feed and replaces it if something newer
+        // is out. The old guard stopped every check here, which is how rc2
+        // installed after rc3 was out.
+        if let staged = stagedUpdate, staged.hasStaged {
+            staged.checkWhileStaged(reason: reason)
+            return
+        }
+        // A check the person started may already be running, or a download.
+        guard !updater.sessionInProgress else {
+            skip("a check or download is already running")
+            return
+        }
+        lastCheckReason = reason
+        logCollector.add(StagedUpdate.logLine(
+            reason: reason, running: running, staged: nil, found: nil, action: .checking), source: .system)
         switch check {
         case .background:
             appUpdateObserver.appAskedForBackgroundCheck = true
@@ -741,7 +850,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .informationOnly: updater.checkForUpdateInformation()
         case .none: break
         }
-        logCollector.add("Checking for an app update (\(reason)).", source: .system)
     }
 
     /// Check for an app update at every launch, a few seconds in (#74).
@@ -755,9 +863,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func scheduleLaunchUpdateCheck() {
         // Touching the updater starts it, so only an app that updates itself does.
         guard AppIdentity.current.updatesEnabled else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + AppUpdateWatch.launchCheckDelay) { [weak self] in
-            guard let self else { return }
-            MainActor.assumeIsolated { self.runUpdateCheck(reason: "launch check") }
+        // Twice (#120): 5 s in, and again about 3 minutes in, in case the
+        // first read a feed GitHub Pages had cached from before a release.
+        for (delay, reason) in AppUpdateWatch.launchChecks {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                MainActor.assumeIsolated { self.runUpdateCheck(reason: reason) }
+            }
         }
     }
 
@@ -793,6 +905,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         appUpdateItem?.title = UpdateMenuTitles.appUpdate(
             installedVersion: version, updatesEnabled: AppIdentity.current.updatesEnabled)
+        let restart = UpdateMenuTitles.restartToUpdate(
+            staged: stagedUpdate?.hasStaged == true ? stagedUpdate?.staged?.version : nil)
+        restartToUpdateItem?.title = restart ?? ""
+        restartToUpdateItem?.isHidden = restart == nil
 
         // The folder and the branch it is actually on, not the branch the app
         // remembers: the item names what a pull would touch (#214).
@@ -1174,7 +1290,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if alert.runModal() == .alertFirstButtonReturn { showSettings() }
             return
         }
+        // With an update downloaded, Sparkle won't check (#120): the app reads
+        // the feed instead, and replaces the waiting update if one is newer.
+        if let staged = stagedUpdate, staged.hasStaged {
+            staged.checkWhileStaged(reason: "Check for App Updates")
+            return
+        }
         sparkleUpdater.checkForUpdates(nil)
+    }
+
+    /// Restart to update to X (App menu, #120): the person asked, so install
+    /// the waiting update and relaunch.
+    @objc func restartToUpdate() {
+        stagedUpdate?.installNow()
     }
 
     @objc func checkForUpdates() {
@@ -1847,7 +1975,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateCheck: SettingsSnapshot.UpdateCheck(
                 lastCheck: sparkle.lastUpdateCheckDate,
                 automatic: appChecksForUpdates,
-                interval: AppUpdateWatch.periodicCheckInterval))
+                interval: AppUpdateWatch.periodicCheckInterval,
+                staged: stagedUpdate?.staged?.version))
     }
 
     /// `window.__pnvDiagnostics()` in the page (#208, PsyNeuView-archive#1287), with
