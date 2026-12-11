@@ -461,9 +461,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// download never installs when a newer version is out. Nothing else
     /// waits: without a waiting update the app quits at once.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let staged = stagedUpdate, staged.hasStaged, !staged.installRequested else { return .terminateNow }
+        guard let staged = stagedUpdate, !staged.installRequested else { return .terminateNow }
+        // Sparkle's installer is being removed: let that finish (it has its
+        // own short limit), since the installer starts when the app quits.
+        if staged.withdrawing {
+            staged.checkBeforeQuit(enabled: false) { NSApp.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        }
         let enabled = appChecksForUpdates && preferences.githubConnection
-        guard enabled else { return .terminateNow }
+        guard staged.hasStaged, enabled else { return .terminateNow }
         staged.checkBeforeQuit(enabled: true) {
             NSApp.reply(toApplicationShouldTerminate: true)
         }

@@ -121,6 +121,9 @@ enum StagedUpdate {
     /// session before checking: polled every `sessionPollInterval`.
     static let sessionPollInterval: TimeInterval = 0.5
     static let sessionWaitLimit: TimeInterval = 20
+    /// How long withdrawing may take during a normal check. Short, since a
+    /// quit that comes meanwhile waits for it to finish.
+    static let withdrawTimeout: TimeInterval = 3
 
     // MARK: The feed address (C)
 
@@ -273,6 +276,11 @@ final class StagedUpdateController {
     private(set) var installRequested = false
     /// A newer version being fetched in place of a withdrawn one.
     private(set) var replacing: String?
+    /// Sparkle's installer is being removed. Until it is done, nothing may
+    /// install (Restart) or quit: the installer starts when the app quits,
+    /// and must never be stopped part way.
+    private(set) var withdrawing = false
+    private var withdrawWaiters: [@MainActor () -> Void] = []
     /// Newer versions a waiting update was already withdrawn for.
     private var tried: Set<String> = []
 
@@ -285,7 +293,8 @@ final class StagedUpdateController {
         self.effects = effects
     }
 
-    var hasStaged: Bool { staged != nil && installHandler != nil }
+    /// An update is downloaded, waiting, and not being replaced.
+    var hasStaged: Bool { staged != nil && installHandler != nil && replacing == nil && !withdrawing }
 
     /// Sparkle says an update is downloaded and installs on quit.
     func didStage(_ found: AppUpdateWatch.Found, install: @escaping () -> Void) {
@@ -303,6 +312,11 @@ final class StagedUpdateController {
     @discardableResult
     func installNow() -> Bool {
         guard let installHandler, let staged else { return false }
+        guard !withdrawing, replacing == nil else {
+            effects.log("Restart to update: \(staged.version) is being replaced by \(replacing ?? "a newer version"); "
+                        + "Restart is offered again once that has downloaded.")
+            return false
+        }
         installRequested = true
         effects.log("Restarting to install app update \(staged.version) (you asked).")
         installHandler()
@@ -337,7 +351,7 @@ final class StagedUpdateController {
     private func replace(_ staged: AppUpdateWatch.Found, with item: StagedUpdate.FeedItem, reason: String, newer: String) {
         tried.insert(newer)
         replacing = newer
-        effects.withdraw(StagedUpdate.sessionWaitLimit) { [weak self] ok, why in
+        withdrawStaged(timeout: StagedUpdate.withdrawTimeout) { [weak self] ok, why in
             guard let self else { return }
             guard ok, !self.installRequested else {
                 self.replacing = nil
@@ -352,6 +366,20 @@ final class StagedUpdateController {
                 version: item.version, releaseNotesURL: item.releaseNotesURL,
                 isCandidate: item.channel == AppUpdateWatch.candidatesChannel), false)
             self.checkOnceSparkleIsFree(reason: "replacing \(staged.version) with \(newer)", waited: 0)
+        }
+    }
+
+    /// Withdraw through the effect, marking it under way so a quit or a
+    /// Restart that comes meanwhile waits for it.
+    private func withdrawStaged(timeout: TimeInterval, done: @escaping @MainActor (Bool, String) -> Void) {
+        withdrawing = true
+        effects.withdraw(timeout) { [weak self] ok, why in
+            guard let self else { return }
+            self.withdrawing = false
+            done(ok, why)
+            let waiters = self.withdrawWaiters
+            self.withdrawWaiters.removeAll()
+            for w in waiters { w() }
         }
     }
 
@@ -381,9 +409,14 @@ final class StagedUpdateController {
     /// Never withdrawn once the time is up: the installer starts when the app
     /// quits, and it must not be stopped part way.
     func checkBeforeQuit(enabled: Bool, done: @escaping @MainActor () -> Void) {
+        // A withdraw under way finishes first (within its own time limit).
+        if withdrawing {
+            withdrawWaiters.append(done)
+            return
+        }
         guard enabled, let staged, !installRequested, replacing == nil else { done(); return }
         var finished = false
-        var withdrawing = false
+        var withdrawStarted = false
         let finish: @MainActor () -> Void = {
             guard !finished else { return }
             finished = true
@@ -392,7 +425,7 @@ final class StagedUpdateController {
         let reason = "before quitting"
         effects.after(StagedUpdate.preQuitBudget) { [weak self] in
             // Once withdrawing has begun, its own time limit ends it.
-            guard !finished, !withdrawing else { return }
+            guard !finished, !withdrawStarted else { return }
             self?.log(reason, found: nil, action: .skipped("the update feed didn't answer in time; \(staged.version) installs now"))
             finish()
         }
@@ -407,9 +440,9 @@ final class StagedUpdateController {
                 self.log(reason, found: newest?.version, action: .kept)
                 finish()
             case .replace(let newer):
-                withdrawing = true
+                withdrawStarted = true
                 let left = StagedUpdate.preQuitBudget - StagedUpdate.preQuitFeedTimeout
-                self.effects.withdraw(left) { [weak self] ok, why in
+                self.withdrawStaged(timeout: left) { [weak self] ok, why in
                     if ok {
                         self?.staged = nil
                         self?.installHandler = nil
