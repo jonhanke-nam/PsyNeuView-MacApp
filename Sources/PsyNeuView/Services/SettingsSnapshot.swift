@@ -25,6 +25,8 @@ enum SettingsSnapshot {
         var automatic: Bool
         /// Seconds between automatic checks.
         var interval: TimeInterval?
+        /// The update downloaded and waiting to install on quit (#120).
+        var staged: String? = nil
     }
 
     /// What `Preferences` holds, plus the few settings kept elsewhere.
@@ -131,6 +133,7 @@ enum SettingsSnapshot {
                 "lastCheck": u.lastCheck.map { timestamp($0, timeZone: timeZone) } ?? NSNull(),
                 "automatic": u.automatic,
                 "intervalSeconds": u.interval ?? NSNull(),
+                "staged": u.staged ?? NSNull(),
             ] as [String: Any]
         } else {
             d["appUpdateCheck"] = NSNull()
@@ -145,6 +148,7 @@ enum SettingsSnapshot {
             s += " every \(Int(interval / 3600)) h"
         }
         s += ", last checked " + (u.lastCheck.map { timestamp($0, timeZone: timeZone) } ?? "never")
+        if let staged = u.staged { s += ", \(staged) downloaded and waiting to install on quit" }
         return s
     }
 

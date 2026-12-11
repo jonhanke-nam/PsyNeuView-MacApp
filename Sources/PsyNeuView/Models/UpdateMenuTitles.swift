@@ -58,6 +58,14 @@ enum UpdateMenuTitles {
         return title(appUpdateBase, detail: installedVersion)
     }
 
+    /// "Restart to update to 0.6.21-rc3" (#120), while that version has
+    /// downloaded and waits to install on quit; nil (the item hidden)
+    /// otherwise. It restarts only when chosen, never on its own.
+    static func restartToUpdate(staged: String?) -> String? {
+        guard let version = cleaned(staged) else { return nil }
+        return "Restart to update to \(version)"
+    }
+
     /// What a checkout update would pull: the folder, shortened with `~` as
     /// people write paths, and the branch it is on.
     ///
