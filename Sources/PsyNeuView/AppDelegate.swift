@@ -760,6 +760,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     label: StagedUpdate.installerJobLabel(bundleIdentifier: bundleID),
                     timeout: timeout, done: done)
             },
+            downloadsReplacement: { [weak self] in self?.sparkleUpdater.updater.automaticallyDownloadsUpdates ?? false },
             sessionInProgress: { [weak self] in self?.sparkleUpdater.updater.sessionInProgress ?? true },
             startCheck: { [weak self] reason in self?.runUpdateCheck(reason: reason, askedByPerson: true) },
             after: { delay, block in
@@ -1297,12 +1298,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         // With an update downloaded, Sparkle won't check (#120): the app reads
-        // the feed instead, and replaces the waiting update if one is newer.
-        if let staged = stagedUpdate, staged.hasStaged {
-            staged.checkWhileStaged(reason: "Check for App Updates")
+        // the list of updates itself, replaces the waiting update if one is
+        // newer, and says what it found, as Sparkle's own window did.
+        if let staged = stagedUpdate, staged.hasStaged || staged.replacing != nil || staged.withdrawing {
+            staged.checkWhileStaged(reason: "Check for App Updates") { [weak self] answer in
+                self?.showUpdateAnswer(answer)
+            }
             return
         }
         sparkleUpdater.checkForUpdates(nil)
+    }
+
+    /// What Check for App Updates… found while an update waits (#120). The
+    /// same kind of short alert as "GitHub is turned off" above; Restart to
+    /// update is offered, never done without asking.
+    private func showUpdateAnswer(_ answer: StagedUpdateController.Answer) {
+        let alert = NSAlert()
+        alert.messageText = "App update"
+        alert.informativeText = answer.message
+        let restart = answer.offersRestart ? UpdateMenuTitles.restartToUpdate(staged: stagedUpdate?.staged?.version) : nil
+        if let restart { alert.addButton(withTitle: restart) }
+        alert.addButton(withTitle: restart == nil ? "OK" : "Later")
+        if restart != nil, alert.runModal() == .alertFirstButtonReturn {
+            stagedUpdate?.installNow()
+        } else if restart == nil {
+            alert.runModal()
+        }
     }
 
     /// Restart to update to X (App menu, #120): the person asked, so install

@@ -186,8 +186,8 @@ enum StagedUpdate {
         case .staged: return "\(found ?? "the update") is downloaded and installs when you quit"
         case .kept: return "kept \(staged ?? "the waiting update"), the newest"
         case .replaced: return "replacing \(staged ?? "the waiting update") with \(found ?? "the newer version")"
-        case .unreadable: return "couldn't read the update feed, kept \(staged ?? "the waiting update")"
-        case .couldNotReplace(let why): return "couldn't replace \(staged ?? "the waiting update") (\(why)), so it installs when you quit"
+        case .unreadable: return "couldn't read the list of updates, kept \(staged ?? "the waiting update")"
+        case .couldNotReplace(let why): return "kept \(staged ?? "the waiting update") (\(why)), so it installs when you quit"
         }
     }
 }
@@ -253,6 +253,10 @@ final class StagedUpdateController {
         /// no longer than `timeout`. Calls back true once the installer is
         /// gone, false (with why) if it could not be removed.
         var withdraw: (_ timeout: TimeInterval, _ done: @escaping @MainActor (Bool, String) -> Void) -> Void
+        /// Whether a check after removing the waiting update would download
+        /// the newer one (Sparkle's automatic download is on). If not, the
+        /// waiting update is kept: removing it would leave nothing.
+        var downloadsReplacement: () -> Bool = { true }
         /// Sparkle's `sessionInProgress`.
         var sessionInProgress: () -> Bool
         /// A background check that downloads the newest and waits to install
@@ -274,12 +278,15 @@ final class StagedUpdateController {
     private var installHandler: (() -> Void)?
     /// Restart to update was chosen: nothing may withdraw the update now.
     private(set) var installRequested = false
+    /// The app is quitting: no new withdraw may start.
+    private(set) var quitting = false
     /// A newer version being fetched in place of a withdrawn one.
     private(set) var replacing: String?
-    /// Sparkle's installer is being removed. Until it is done, nothing may
-    /// install (Restart) or quit: the installer starts when the app quits,
-    /// and must never be stopped part way.
-    private(set) var withdrawing = false
+    /// How many withdraws are under way. Until none is, nothing may install
+    /// (Restart) or quit: the installer starts when the app quits, and must
+    /// never be stopped part way.
+    private var activeWithdraws = 0
+    var withdrawing: Bool { activeWithdraws > 0 }
     private var withdrawWaiters: [@MainActor () -> Void] = []
     /// Newer versions a waiting update was already withdrawn for.
     private var tried: Set<String> = []
@@ -308,41 +315,75 @@ final class StagedUpdateController {
     }
 
     /// Restart to update to X (D): install the waiting update and relaunch.
-    /// Only ever on request.
+    /// Only ever on request. Chosen while the waiting update is being
+    /// removed, it waits: if the removal fails the waiting update installs
+    /// as asked; if it succeeds there is nothing left to install, and Restart
+    /// is offered again once the newer version has downloaded.
     @discardableResult
     func installNow() -> Bool {
-        guard let installHandler, let staged else { return false }
-        guard !withdrawing, replacing == nil else {
-            effects.log("Restart to update: \(staged.version) is being replaced by \(replacing ?? "a newer version"); "
-                        + "Restart is offered again once that has downloaded.")
+        guard installHandler != nil, staged != nil else { return false }
+        if withdrawing {
+            effects.log("Restart to update: waiting for the older update to be removed first.")
+            withdrawWaiters.append { [weak self] in _ = self?.installNow() }
             return false
         }
+        guard replacing == nil, let installHandler, let staged else { return false }
         installRequested = true
         effects.log("Restarting to install app update \(staged.version) (you asked).")
         installHandler()
         return true
     }
 
+    /// What a check the person asked for (Check for App Updates…) found,
+    /// in words they can read, and whether Restart to update is on offer.
+    struct Answer: Equatable {
+        var message: String
+        var offersRestart: Bool
+    }
+
     /// A check while an update waits (A): Sparkle can't check, so read the
     /// feed and replace the waiting update if something newer is out.
-    func checkWhileStaged(reason: String) {
-        guard let staged else { return }
-        guard !installRequested else { return }
-        guard replacing == nil else {
-            log(reason, found: replacing, action: .skipped("already replacing it"))
+    /// `answer`, for a check the person asked for, says what it found.
+    func checkWhileStaged(reason: String, answer: (@MainActor (Answer) -> Void)? = nil) {
+        guard !installRequested, !quitting else { return }
+        guard replacing == nil, !withdrawing else {
+            log(reason, found: replacing, action: .skipped("a newer version is already on its way"))
+            answer?(Answer(message: "A newer version of PsyNeuView is downloading. "
+                           + "You'll be offered a restart when it's ready.", offersRestart: false))
             return
         }
+        guard let staged else { return }
+        let keepAnswer = Answer(
+            message: "PsyNeuView \(staged.version) is downloaded and installs when you quit.", offersRestart: true)
         effects.fetchFeed(StagedUpdate.feedTimeout) { [weak self] data in
-            guard let self, let current = self.staged, current == staged, !self.installRequested else { return }
+            guard let self, let current = self.staged, current == staged,
+                  !self.installRequested, !self.quitting, self.replacing == nil, !self.withdrawing else { return }
             let (readable, newest) = self.newest(in: data)
             switch StagedUpdate.decide(staged: staged.version, readable: readable, newest: newest?.version, alreadyTried: self.tried) {
             case .unreadable:
                 self.log(reason, found: nil, action: .unreadable)
+                answer?(Answer(message: "PsyNeuView couldn't reach the update list just now. "
+                               + keepAnswer.message, offersRestart: true))
             case .keep:
                 self.log(reason, found: newest?.version, action: .kept)
+                answer?(Answer(message: "PsyNeuView \(staged.version) is the newest version. "
+                               + "It's downloaded and installs when you quit.", offersRestart: true))
             case .alreadyTried(let newer):
-                self.log(reason, found: newer, action: .couldNotReplace("tried once already this session"))
+                self.log(reason, found: newer, action: .couldNotReplace("it was tried once already since the app started"))
+                answer?(Answer(message: "PsyNeuView \(newer) is out, but the app couldn't get it in place of "
+                               + "\(staged.version) this time. \(keepAnswer.message)", offersRestart: true))
             case .replace(let newer):
+                guard self.effects.downloadsReplacement() else {
+                    // Automatic install is off: nothing would download the
+                    // newer one, so removing this one would leave nothing.
+                    self.log(reason, found: newer, action: .couldNotReplace(
+                        "installing updates automatically is off, so the newer version wouldn't download"))
+                    answer?(Answer(message: "PsyNeuView \(newer) is out. \(keepAnswer.message) "
+                                   + "After the restart, PsyNeuView offers \(newer).", offersRestart: true))
+                    return
+                }
+                answer?(Answer(message: "PsyNeuView \(newer) is out. It's downloading in place of "
+                               + "\(staged.version); you'll be offered a restart when it's ready.", offersRestart: false))
                 self.replace(staged, with: newest!, reason: reason, newer: newer)
             }
         }
@@ -353,7 +394,7 @@ final class StagedUpdateController {
         replacing = newer
         withdrawStaged(timeout: StagedUpdate.withdrawTimeout) { [weak self] ok, why in
             guard let self else { return }
-            guard ok, !self.installRequested else {
+            guard ok else {
                 self.replacing = nil
                 self.log(reason, found: newer, action: .couldNotReplace(why))
                 return
@@ -365,18 +406,20 @@ final class StagedUpdateController {
             self.onChange?(AppUpdateWatch.Found(
                 version: item.version, releaseNotesURL: item.releaseNotesURL,
                 isCandidate: item.channel == AppUpdateWatch.candidatesChannel), false)
-            self.checkOnceSparkleIsFree(reason: "replacing \(staged.version) with \(newer)", waited: 0)
+            guard !self.quitting else { return }
+            self.checkOnceSparkleIsFree(reason: "getting \(newer) in place of \(staged.version)", waited: 0)
         }
     }
 
-    /// Withdraw through the effect, marking it under way so a quit or a
+    /// Withdraw through the effect, counted as under way so a quit or a
     /// Restart that comes meanwhile waits for it.
     private func withdrawStaged(timeout: TimeInterval, done: @escaping @MainActor (Bool, String) -> Void) {
-        withdrawing = true
+        activeWithdraws += 1
         effects.withdraw(timeout) { [weak self] ok, why in
             guard let self else { return }
-            self.withdrawing = false
+            self.activeWithdraws -= 1
             done(ok, why)
+            guard !self.withdrawing else { return }
             let waiters = self.withdrawWaiters
             self.withdrawWaiters.removeAll()
             for w in waiters { w() }
@@ -390,7 +433,7 @@ final class StagedUpdateController {
         }
         guard waited < StagedUpdate.sessionWaitLimit else {
             replacing = nil
-            effects.log("App update: Sparkle hasn't finished with the withdrawn update after "
+            effects.log("App update: the updater is still busy with the older update after "
                         + "\(Int(StagedUpdate.sessionWaitLimit)) s; the next check downloads the newest.")
             return
         }
@@ -401,36 +444,35 @@ final class StagedUpdateController {
 
     /// Before quitting with an update waiting (B): a quick look at the feed,
     /// so a waiting update older than the newest is not installed. `done` is
-    /// called exactly once, within `StagedUpdate.preQuitBudget` seconds; the
-    /// app then quits.
+    /// called exactly once, and the app then quits. It waits for any removal
+    /// under way, which has its own time limit; otherwise it comes within
+    /// `StagedUpdate.preQuitBudget` seconds.
     ///
-    /// If something newer is out, the waiting update is withdrawn and nothing
+    /// If something newer is out, the waiting update is removed and nothing
     /// installs on this quit; the next launch's check downloads the newest.
-    /// Never withdrawn once the time is up: the installer starts when the app
-    /// quits, and it must not be stopped part way.
+    /// Never removed once the time is up or Restart was chosen: the installer
+    /// starts when the app quits, and it must not be stopped part way.
     func checkBeforeQuit(enabled: Bool, done: @escaping @MainActor () -> Void) {
-        // A withdraw under way finishes first (within its own time limit).
-        if withdrawing {
-            withdrawWaiters.append(done)
-            return
-        }
-        guard enabled, let staged, !installRequested, replacing == nil else { done(); return }
+        quitting = true
         var finished = false
         var withdrawStarted = false
-        let finish: @MainActor () -> Void = {
+        let finish: @MainActor () -> Void = { [weak self] in
             guard !finished else { return }
             finished = true
-            done()
+            if let self, self.withdrawing { self.withdrawWaiters.append(done) } else { done() }
         }
+        guard enabled, let staged, hasStaged, !installRequested else { finish(); return }
         let reason = "before quitting"
         effects.after(StagedUpdate.preQuitBudget) { [weak self] in
-            // Once withdrawing has begun, its own time limit ends it.
+            // Once removing has begun, its own time limit ends it.
             guard !finished, !withdrawStarted else { return }
-            self?.log(reason, found: nil, action: .skipped("the update feed didn't answer in time; \(staged.version) installs now"))
+            self?.log(reason, found: nil, action: .skipped("the update list didn't answer in time; \(staged.version) installs now"))
             finish()
         }
         effects.fetchFeed(StagedUpdate.preQuitFeedTimeout) { [weak self] data in
             guard let self, !finished else { return }
+            // Restart was chosen meanwhile: it is installing; touch nothing.
+            if self.installRequested { finish(); return }
             let (readable, newest) = self.newest(in: data)
             switch StagedUpdate.decide(staged: staged.version, readable: readable, newest: newest?.version, alreadyTried: []) {
             case .unreadable:
@@ -440,6 +482,12 @@ final class StagedUpdateController {
                 self.log(reason, found: newest?.version, action: .kept)
                 finish()
             case .replace(let newer):
+                guard self.effects.downloadsReplacement() else {
+                    self.log(reason, found: newer, action: .couldNotReplace(
+                        "installing updates automatically is off, so the newer version wouldn't download"))
+                    finish()
+                    return
+                }
                 withdrawStarted = true
                 let left = StagedUpdate.preQuitBudget - StagedUpdate.preQuitFeedTimeout
                 self.withdrawStaged(timeout: left) { [weak self] ok, why in
@@ -501,34 +549,49 @@ enum StagedUpdateSystem {
     /// system domain, which this can't touch: it reports false and the
     /// waiting update stays.
     static func withdrawInstaller(label: String, timeout: TimeInterval, done: @escaping @MainActor (Bool, String) -> Void) {
+        // The whole of it, launchctl calls included, ends by the deadline.
+        let deadline = Date().addingTimeInterval(timeout)
         DispatchQueue.global(qos: .userInitiated).async {
             let finish: (Bool, String) -> Void = { ok, why in
                 DispatchQueue.main.async { MainActor.assumeIsolated { done(ok, why) } }
             }
-            guard launchctl(["list", label]) == 0 else {
-                return finish(false, "Sparkle's installer isn't running as this user")
+            let cantRemove = "the app couldn't remove the waiting update"
+            switch launchctl(["list", label], deadline: deadline) {
+            case .some(0): break
+            case .some: return finish(false, "the waiting update is held where the app can't change it")
+            case .none: return finish(false, cantRemove)
             }
-            guard launchctl(["remove", label]) == 0 else {
-                return finish(false, "launchd wouldn't remove Sparkle's installer")
+            guard launchctl(["remove", label], deadline: deadline) == 0 else {
+                return finish(false, cantRemove)
             }
-            let deadline = Date().addingTimeInterval(timeout)
             while Date() < deadline {
-                if launchctl(["list", label]) != 0 { return finish(true, "") }
-                Thread.sleep(forTimeInterval: 0.05)
+                switch launchctl(["list", label], deadline: deadline) {
+                case .some(0): Thread.sleep(forTimeInterval: 0.05)  // still there
+                case .some: return finish(true, "")                 // gone
+                case .none: return finish(false, cantRemove)        // couldn't ask
+                }
             }
-            finish(false, "Sparkle's installer didn't stop in time")
+            finish(false, "removing the waiting update took too long")
         }
     }
 
-    /// `launchctl` with these arguments; its exit status, or -1.
-    private static func launchctl(_ arguments: [String]) -> Int32 {
+    /// `launchctl` with these arguments: its exit status, or nil if it
+    /// couldn't be started or hadn't finished by `deadline` (then it is
+    /// stopped).
+    private static func launchctl(_ arguments: [String], deadline: Date) -> Int32? {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         p.arguments = arguments
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return -1 }
-        p.waitUntilExit()
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
+        do { try p.run() } catch { return nil }
+        let wait = max(0, deadline.timeIntervalSinceNow)
+        guard exited.wait(timeout: .now() + wait) == .success else {
+            p.terminate()
+            return nil
+        }
         return p.terminationStatus
     }
 }
