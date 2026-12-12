@@ -103,6 +103,7 @@ struct AppWindowView: NSViewRepresentable {
         context.coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
         context.coordinator.observeAbout(openOnLoad: openAboutOnLoad)
         context.coordinator.observePageCommands(pending: pageCommandsOnLoad)
+        context.coordinator.observeUpdateCheck()
 
         webView.load(URLRequest(url: url))
         return webView
@@ -302,6 +303,28 @@ struct AppWindowView: NSViewRepresentable {
                 guard (result as? Bool) != true else { return }
                 NotificationCenter.default.post(name: SettingsBridge.aboutUnhandled, object: nil)
             }
+        }
+
+        /// Follow Check for Updates' results for this window (PsyNeuView#739):
+        /// the page's update notice says them. A page that isn't loaded, or
+        /// doesn't take them (a PsyNeuView from before), is reported as not
+        /// handling it, and the app answers natively.
+        func observeUpdateCheck() {
+            settingsObservers.append(NotificationCenter.default.addObserver(
+                forName: UpdateCheckReport.requested, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let self, let view = self.zoomedView,
+                      (note.object as? NSWindow) === view.window,
+                      let result = note.userInfo?["result"] as? UpdateCheckReport.Result,
+                      let done = note.userInfo?["done"] as? (Bool) -> Void
+                else { return }
+                guard self.pageLoaded, !view.isLoading else { return done(false) }
+                view.evaluateJavaScript(
+                    UpdateCheckReport.script(result, running: AppUpdateWatch.runningVersion)
+                ) { handled, _ in
+                    done((handled as? Bool) == true)
+                }
+            })
         }
 
         /// Follow the native menus' page commands for this window (PsyNeuView#729).
