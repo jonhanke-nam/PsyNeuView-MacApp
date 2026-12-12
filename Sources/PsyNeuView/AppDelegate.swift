@@ -241,6 +241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     reason: self.lastCheckReason, running: AppUpdateWatch.runningVersion,
                     staged: self.stagedUpdate?.staged?.version, found: found?.version,
                     action: found == nil ? .none : .available), source: .system)
+                // A check the person asked for says what it found (#739).
+                self.checkReporter.heard(
+                    found: found, running: AppUpdateWatch.runningVersion,
+                    downloads: self.sparkleUpdater.updater.automaticallyDownloadsUpdates)
                 guard host.foundAppUpdate != found else { return }
                 host.foundAppUpdate = found
                 // Every open window's page hears it, as after any setting change.
@@ -248,6 +252,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     name: SettingsBridge.didChange, object: nil,
                     userInfo: ["snapshot": SettingsBridge.snapshot(host)])
             }
+        }
+        // A check the person asked for that stopped with an error (#739).
+        appUpdateObserver.onError = { [weak self] error in
+            MainActor.assumeIsolated { self?.checkReporter.heard(error: error) }
         }
         pagePreferences.log = { [weak self] line in self?.logCollector.add(line, source: .system) }
         configureProblemReport()
@@ -794,6 +802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if ready, let found {
                 center.post(name: AppSettingsHost.updateReady, object: nil,
                             userInfo: ["version": found.version])
+                self.checkReporter.heardReady(version: found.version)
             }
         }
         appUpdateObserver.onReadyToInstall = { [weak self] found, install in
@@ -1342,10 +1351,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Updater.tracksUpdatesWithGit(repoPath: repoPath)
     }
 
-    /// Check for App Updates… (App menu). With PsyNeuView's Connect to GitHub
-    /// off (PsyNeuView#639) nothing is asked of GitHub: an alert says so and
-    /// offers Settings, where the switch is.
+    /// Check for App Updates… (App menu), and the page's Check now (the
+    /// bridge's `checkNow`). The page's update notice says what it found
+    /// (PsyNeuView#739): "Checking…" goes first, and a page that takes it
+    /// gets every result. With no page, or one from before that, the app
+    /// answers natively, as before.
     @objc func checkForAppUpdates() {
+        let running = AppUpdateWatch.runningVersion
+        deliverCheckResult(.checking(running: running), fallback: false) { [weak self] handled in
+            guard let self else { return }
+            if handled { self.checkForAppUpdatesForPage() } else { self.checkForAppUpdatesNatively() }
+        }
+    }
+
+    /// Check for App Updates… without a page: Sparkle's window, or a short
+    /// alert while an update waits. Unchanged from before PsyNeuView#739.
+    /// With PsyNeuView's Connect to GitHub off (PsyNeuView#639) nothing is
+    /// asked of GitHub: an alert says so and offers Settings, where the
+    /// switch is.
+    private func checkForAppUpdatesNatively() {
         guard preferences.githubConnection else {
             let alert = NSAlert()
             alert.messageText = "GitHub is turned off"
@@ -1366,6 +1390,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         sparkleUpdater.checkForUpdates(nil)
+    }
+
+    /// Check for App Updates… with the page answering (PsyNeuView#739). The
+    /// same checks as before, started the same way the app's own checks
+    /// start, so no Sparkle window opens; what they find goes to the page.
+    private func checkForAppUpdatesForPage() {
+        guard preferences.githubConnection else {
+            deliverCheckResult(.failed(
+                message: "App updates come from GitHub, so PsyNeuView didn't check. " + AppUpdateWatch.githubOffMessage,
+                opensSettings: true))
+            return
+        }
+        guard AppIdentity.current.updatesEnabled else {
+            deliverCheckResult(.failed(message: "This test build of PsyNeuView doesn't update itself.", opensSettings: false))
+            return
+        }
+        // An update already downloaded (#120): the same check as from the
+        // menu, its answer in the page instead of an alert.
+        if let staged = stagedUpdate, staged.hasStaged || staged.replacing != nil || staged.withdrawing {
+            staged.checkWhileStaged(reason: "Check for App Updates") { [weak self, weak staged] answer in
+                let version = staged?.replacing ?? staged?.staged?.version ?? ""
+                // A newer one replaces it: its "ready" reaches the page too.
+                if !answer.offersRestart, let newer = staged?.replacing {
+                    self?.checkReporter.waitForDownload(of: newer)
+                }
+                self?.deliverCheckResult(.found(
+                    version: version, readyToInstall: answer.offersRestart, message: answer.message))
+            }
+            return
+        }
+        // Sparkle is already checking or downloading: wait for what it finds.
+        if sparkleUpdater.updater.sessionInProgress {
+            if let found = settingsHost?.foundAppUpdate {
+                checkReporter.waitForDownload(of: found.version)
+                deliverCheckResult(.found(
+                    version: found.version, readyToInstall: false,
+                    message: "PsyNeuView \(found.version) is downloading. You'll be offered a restart when it's ready."))
+            } else {
+                checkReporter.started()
+            }
+            return
+        }
+        checkReporter.started()
+        runUpdateCheck(reason: "Check for App Updates", askedByPerson: true)
+    }
+
+    /// Follows the check the person asked for through Sparkle's delegate
+    /// calls (PsyNeuView#739).
+    private lazy var checkReporter = UpdateCheckReporter { [weak self] result in
+        self?.deliverCheckResult(result)
+    }
+
+    /// Send a check result to the page: the key app window's, or the last
+    /// one. `done` hears whether the page took it. Untaken, a result other
+    /// than "Checking…" shows natively (`fallback`), so it is never lost.
+    private func deliverCheckResult(
+        _ result: UpdateCheckReport.Result, fallback: Bool = true, done: ((Bool) -> Void)? = nil
+    ) {
+        // Answered once: by the page, or, if no window answers within
+        // `pageAnswerTimeout`, as not taken, so the menu item never does nothing.
+        var answered = false
+        let finish: (Bool) -> Void = { [weak self] handled in
+            guard !answered else { return }
+            answered = true
+            if !handled, fallback { self?.showCheckResultNatively(result) }
+            done?(handled)
+        }
+        let window = appWindows.first(where: { $0 === NSApp.keyWindow }) ?? appWindows.last
+        let serverUp = appState.backendPort > 0 && appState.backendStatus == .running
+        guard serverUp, let window else { return finish(false) }
+        NotificationCenter.default.post(
+            name: UpdateCheckReport.requested, object: window,
+            userInfo: ["result": result, "done": finish])
+        DispatchQueue.main.asyncAfter(deadline: .now() + UpdateCheckReport.pageAnswerTimeout) {
+            finish(false)
+        }
+    }
+
+    /// A check result with no page to show it: a short alert.
+    private func showCheckResultNatively(_ result: UpdateCheckReport.Result) {
+        guard let fallback = UpdateCheckReport.fallback(result) else { return }
+        let alert = NSAlert()
+        alert.messageText = fallback.title
+        alert.informativeText = fallback.message
+        switch fallback.button {
+        case .restart:
+            alert.addButton(withTitle: UpdateMenuTitles.restartToUpdate(staged: stagedUpdate?.staged?.version) ?? "Restart to update")
+            alert.addButton(withTitle: "Later")
+            if alert.runModal() == .alertFirstButtonReturn { stagedUpdate?.installNow() }
+        case .settings:
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn { showSettings() }
+        case nil:
+            alert.runModal()
+        }
     }
 
     /// What Check for App Updates… found while an update waits (#120). The

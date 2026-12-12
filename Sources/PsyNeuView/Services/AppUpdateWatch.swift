@@ -330,4 +330,13 @@ final class AppUpdateObserver: NSObject, SPUUpdaterDelegate {
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
         DispatchQueue.main.async { self.onChange?(nil) }
     }
+
+    /// Called on the main thread when a check or download stops with an
+    /// error, so a check the person asked for can say so (PsyNeuView#739).
+    var onError: ((NSError) -> Void)?
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let error = error as NSError
+        DispatchQueue.main.async { self.onError?(error) }
+    }
 }
