@@ -56,6 +56,10 @@ struct AppWindowView: NSViewRepresentable {
             config.userContentController.addScriptMessageHandler(
                 context.coordinator, contentWorld: .page, name: SettingsBridge.handlerName)
         }
+        // Press-to-talk dictation (PsyNeuView#617): on-device speech to text,
+        // streamed back as window events. See SpeechBridge for the contract.
+        config.userContentController.addScriptMessageHandler(
+            context.coordinator, contentWorld: .page, name: SpeechBridge.handlerName)
         // Page preferences (#218): before the page's own scripts run, seed
         // its localStorage with what the app kept (keys the page hasn't set
         // on this origin only), and have every later change to a PsyNeuView
@@ -138,6 +142,16 @@ struct AppWindowView: NSViewRepresentable {
         /// other either.
         private weak var filePanel: NSSavePanel?
         private var zoomObserver: NSObjectProtocol?
+        /// Dictation for this window's page (PsyNeuView#617), made on first use.
+        private var speechBridge: SpeechBridge?
+        @MainActor private var speech: SpeechBridge {
+            if let speechBridge { return speechBridge }
+            let made = SpeechBridge(engine: AppleSpeechEngine()) { [weak self] script in
+                self?.zoomedView?.evaluateJavaScript(script, completionHandler: nil)
+            }
+            speechBridge = made
+            return made
+        }
         private let settingsHost: AppSettingsHost?
         private var settingsObservers: [NSObjectProtocol] = []
         /// Whether the page has finished loading. ⌘, before then is held in
@@ -210,6 +224,8 @@ struct AppWindowView: NSViewRepresentable {
         }
 
         deinit {
+            // A closing window closes its microphone.
+            if let speechBridge { Task { @MainActor in speechBridge.cancelAll() } }
             if let zoomObserver { NotificationCenter.default.removeObserver(zoomObserver) }
             for observer in settingsObservers { NotificationCenter.default.removeObserver(observer) }
         }
@@ -393,6 +409,11 @@ struct AppWindowView: NSViewRepresentable {
         ) {
             if message.name == SettingsBridge.handlerName {
                 handleSettingsMessage(message.body, replyHandler)
+                return
+            }
+            if message.name == SpeechBridge.handlerName {
+                let body = message.body, isMainFrame = message.frameInfo.isMainFrame
+                MainActor.assumeIsolated { speech.handle(body: body, isMainFrame: isMainFrame, reply: replyHandler) }
                 return
             }
             guard
