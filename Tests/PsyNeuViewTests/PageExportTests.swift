@@ -295,13 +295,17 @@ final class PageExportTests: XCTestCase {
             XCTAssertTrue(spin { window.attachedSheet is NSSavePanel }, "no save panel for \(name)")
             let panel = try XCTUnwrap(window.attachedSheet as? NSSavePanel)
             XCTAssertEqual(panel.nameFieldStringValue, name)
-            panel.directoryURL = folder
             _ = spin(1) { false }
             window.endSheet(panel, returnCode: .OK)
             XCTAssertTrue(spin { self.spinJS("outcome") is String }, "no outcome for \(name)")
-            let out = spinJS("outcome") as? String ?? ""
-            XCTAssertTrue(out.contains("\"name\":\"\(name)\""), out)
-            XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8), "contents")
+            // The panel's own folder: a program can't change it once it shows.
+            let text = spinJS("outcome") as? String ?? ""
+            let out = try JSONDecoder().decode([String: String].self, from: Data(text.utf8))
+            XCTAssertEqual(out["name"], name)
+            let file = URL(fileURLWithPath: try XCTUnwrap(out["path"], text))
+            XCTAssertEqual(file.lastPathComponent, name)
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "contents")
+            try FileManager.default.removeItem(at: file)
             XCTAssertTrue(spin { window.attachedSheet == nil })
         }
         _ = spinJS("current('no.csv', '1', 'text/csv'), true")

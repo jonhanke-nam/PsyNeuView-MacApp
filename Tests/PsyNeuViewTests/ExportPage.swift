@@ -21,10 +21,13 @@ final class ExportPage {
         let listener = try NWListener(using: .tcp, on: .any)
         listener.newConnectionHandler = { connection in
             connection.start(queue: .main)
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
-                let page = Data(html.utf8)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { request, _, _, _ in
+                // The app asks for the demos once a page has loaded, and
+                // reloads a page whose server doesn't answer with JSON.
+                let asksDemos = String(decoding: request ?? Data(), as: UTF8.self).hasPrefix("GET /api/demos")
+                let page = Data((asksDemos ? "{\"demos\": []}" : html).utf8)
                 var reply = Data(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(page.count)\r\nConnection: close\r\n\r\n".utf8)
+                    "HTTP/1.1 200 OK\r\nContent-Type: \(asksDemos ? "application/json" : "text/html; charset=utf-8")\r\nContent-Length: \(page.count)\r\nConnection: close\r\n\r\n".utf8)
                 reply.append(page)
                 connection.send(content: reply, completion: .contentProcessed { _ in connection.cancel() })
             }
