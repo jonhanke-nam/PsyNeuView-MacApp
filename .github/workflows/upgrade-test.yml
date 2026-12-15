@@ -1,0 +1,114 @@
+name: Upgrade test
+
+# Upgrades a real installed PsyNeuView on a clean Mac runner (#130): installs an
+# earlier version, offers it this build through a test feed, presses the
+# buttons, and requires the new version to open by itself with the saved model
+# and the settings intact. What it proves and what it doesn't is in
+# docs/testing.md; how it works is at the top of scripts/upgrade-test/run.py.
+#
+# No secrets: the copies carry a signing key made for the run.
+on:
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Resources/**"
+      - "Package.*"
+      - "scripts/**"
+      - ".github/workflows/upgrade-test.yml"
+  workflow_dispatch:
+    inputs:
+      page_ref:
+        description: "PsyNeuView branch or tag to bundle (empty: the pinned one)"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # The page that goes with this app isn't in a PsyNeuView release yet
+  # (PsyNeuView#762). Remove once psyneuview-pin.conf points at one that has it.
+  PAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.page_ref || 'feature/update-progress-macapp-130' }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    outputs:
+      new: ${{ steps.versions.outputs.new }}
+      newer: ${{ steps.versions.outputs.newer }}
+      public: ${{ steps.versions.outputs.public }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which versions
+        id: versions
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://jonhanke-nam.github.io/PsyNeuView-releases/appcast.xml?t=$(date +%s)" -o "$RUNNER_TEMP/appcast.xml"
+          python3 -I - "$RUNNER_TEMP/appcast.xml" >> "$GITHUB_OUTPUT" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          S = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+          items = ET.parse(sys.argv[1]).iter("item")
+          public = [i for i in items if i.find(S + "channel") is None]
+          version = lambda i: i.findtext(S + "shortVersionString")
+          newest = max(public, key=lambda i: tuple(map(int, version(i).split("."))))
+          major, minor, patch = map(int, version(newest).split("."))
+          print(f"public={newest.find('enclosure').get('url')}")
+          print(f"new={major}.{minor}.{patch + 1}")
+          print(f"newer={major}.{minor}.{patch + 2}")
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Bundle the page that goes with this app
+        if: env.PAGE_REF != ''
+        run: |
+          set -euo pipefail
+          sed -i '' -e "s|^PSYNEUVIEW_REF=.*|PSYNEUVIEW_REF=\"${PAGE_REF}\"|" \
+                    -e "s|^PSYNEUVIEW_VERSION=.*|PSYNEUVIEW_VERSION=\"99.0.0-upgrade-test\"|" scripts/psyneuview-pin.conf
+          grep '^PSYNEUVIEW_' scripts/psyneuview-pin.conf
+      - name: Build the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          make app
+          ./scripts/create-dmg.sh
+          mv PsyNeuView-*.dmg new-build.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: new-build
+          path: new-build.dmg
+          retention-days: 3
+
+  upgrade:
+    needs: build
+    name: ${{ matrix.name }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: previous public release to this build
+            args: --old "$PUBLIC" --new new-build.dmg --new-version "$NEW" --case one-click
+          - name: this build to a newer one, one click
+            args: --old new-build.dmg --old-version "$NEW" --new new-build.dmg --new-version "$NEWER" --case one-click
+    env:
+      PUBLIC: ${{ needs.build.outputs.public }}
+      NEW: ${{ needs.build.outputs.new }}
+      NEWER: ${{ needs.build.outputs.newer }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: new-build
+      - name: Let git store branch names that differ only in case
+        run: git config --global init.defaultRefFormat reftable
+      - name: Upgrade the installed app
+        run: |
+          python3 scripts/upgrade-test/run.py ${{ matrix.args }}
+      - name: Keep what was on screen, the logs and the feed's requests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence - ${{ matrix.name }}
+          path: ${{ runner.temp }}/upgrade-test/evidence
+          if-no-files-found: warn
