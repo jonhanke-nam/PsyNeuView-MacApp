@@ -219,6 +219,8 @@ final class PageExportTests: XCTestCase {
         let long = PageExport.cleanName(String(repeating: "模", count: 300) + ".yaml")
         XCTAssertLessThanOrEqual(long.utf8.count, 255)
         XCTAssertTrue(long.hasSuffix(".yaml"))
+        let marks = PageExport.cleanName("a" + String(repeating: "\u{0301}", count: 1000) + ".csv")
+        XCTAssertLessThanOrEqual(marks.utf8.count, 255)
     }
 
     /// Only the page itself exports, not a frame inside it.

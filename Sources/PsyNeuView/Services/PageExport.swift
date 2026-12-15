@@ -258,7 +258,10 @@ final class PageExport: NSObject, WKDownloadDelegate {
             let stem = (name as NSString).deletingPathExtension
             let ext = (name as NSString).pathExtension
             guard stem.count > 1, ext.utf8.count < 40 else {
-                name = String(name.prefix(60))
+                // One endless letter, or an endless extension: cut by scalar.
+                var scalars = name.unicodeScalars
+                while String(scalars).utf8.count > 240 { scalars.removeLast() }
+                name = String(scalars)
                 break
             }
             name = String(stem.dropLast()) + (ext.isEmpty ? "" : "." + ext)
