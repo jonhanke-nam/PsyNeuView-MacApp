@@ -34,6 +34,12 @@ struct AppWindowView: NSViewRepresentable {
     var pageSecret: String? = PageSecret.current
 
     func makeNSView(context: Context) -> WKWebView {
+        makeWebView(context.coordinator)
+    }
+
+    /// The app's web view, as every window gets it. Apart from `makeNSView`
+    /// so a test can make the same one without a window (#135).
+    func makeWebView(_ coordinator: Coordinator) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
@@ -48,18 +54,18 @@ struct AppWindowView: NSViewRepresentable {
         // prompts on plain web. postMessage returns a Promise that resolves
         // with the reply object; see FileBridge for the contract.
         config.userContentController.addScriptMessageHandler(
-            context.coordinator, contentWorld: .page, name: FileBridge.handlerName)
+            coordinator, contentWorld: .page, name: FileBridge.handlerName)
         // Settings bridge (#200): the Mac app section of PsyNeuView's Settings
         // reads and writes the app's own settings through this. Same reply
         // pattern as pnvFile; see SettingsBridge for the contract.
         if settingsHost != nil {
             config.userContentController.addScriptMessageHandler(
-                context.coordinator, contentWorld: .page, name: SettingsBridge.handlerName)
+                coordinator, contentWorld: .page, name: SettingsBridge.handlerName)
         }
         // Press-to-talk dictation (PsyNeuView#617): on-device speech to text,
         // streamed back as window events. See SpeechBridge for the contract.
         config.userContentController.addScriptMessageHandler(
-            context.coordinator, contentWorld: .page, name: SpeechBridge.handlerName)
+            coordinator, contentWorld: .page, name: SpeechBridge.handlerName)
         // Page preferences (#218): before the page's own scripts run, seed
         // its localStorage with what the app kept (keys the page hasn't set
         // on this origin only), and have every later change to a PsyNeuView
@@ -72,23 +78,23 @@ struct AppWindowView: NSViewRepresentable {
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true))
             config.userContentController.add(
-                context.coordinator, contentWorld: .page, name: PagePreferences.handlerName)
+                coordinator, contentWorld: .page, name: PagePreferences.handlerName)
         }
 
         // The assistant's page secret (PsyNeuView#381): at document start,
         // main frame only, and only on the backend's own origin. Never sent
         // over HTTP; see PageSecret.
-        context.coordinator.injectPageSecret(pageSecret, for: url, into: config.userContentController)
+        coordinator.injectPageSecret(pageSecret, for: url, into: config.userContentController)
 
         // Another window for the page; see WindowBridge. No reply.
         if openWindow != nil {
             config.userContentController.add(
-                context.coordinator, contentWorld: .page, name: WindowBridge.handlerName)
+                coordinator, contentWorld: .page, name: WindowBridge.handlerName)
         }
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) PsyNeuView/1.0"
 
         // Allow the web view to be inspected via Safari dev tools
@@ -102,12 +108,12 @@ struct AppWindowView: NSViewRepresentable {
         // take the pinch gesture for itself, and the graph canvas already uses
         // pinch to zoom the graph.
         webView.pageZoom = WindowZoom.stored()
-        context.coordinator.observeZoom(of: webView)
-        context.coordinator.observeSettings(of: webView, openOnLoad: openSettingsOnLoad)
-        context.coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
-        context.coordinator.observeAbout(openOnLoad: openAboutOnLoad)
-        context.coordinator.observePageCommands(pending: pageCommandsOnLoad)
-        context.coordinator.observeUpdateCheck()
+        coordinator.observeZoom(of: webView)
+        coordinator.observeSettings(of: webView, openOnLoad: openSettingsOnLoad)
+        coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
+        coordinator.observeAbout(openOnLoad: openAboutOnLoad)
+        coordinator.observePageCommands(pending: pageCommandsOnLoad)
+        coordinator.observeUpdateCheck()
 
         webView.load(URLRequest(url: url))
         return webView
@@ -470,6 +476,9 @@ struct AppWindowView: NSViewRepresentable {
                 runBridgeSavePanel(body, replyHandler)
             case "reveal":
                 revealInFinder(body, replyHandler)
+            case let op where PageExport.opNames.contains(op):
+                let isMainFrame = message.frameInfo.isMainFrame
+                MainActor.assumeIsolated { pageExport.handle(body, isMainFrame: isMainFrame, reply: replyHandler) }
             default:
                 replyHandler(nil, "pnvFile: unknown op '\(op)'")
             }
@@ -573,6 +582,50 @@ struct AppWindowView: NSViewRepresentable {
             panel.begin { response in
                 let path = (response == .OK) ? panel.url?.path : nil
                 replyHandler(["path": path ?? NSNull()] as [String: Any], nil)
+            }
+        }
+
+        // MARK: Exports (#135)
+
+        /// Where an export goes. The app asks with the save panel; tests answer
+        /// for the person.
+        @MainActor var chooseExportDestination: PageExport.Choose?
+        private var madePageExport: PageExport?
+        /// The page's exports, made on first use. See PageExport.
+        @MainActor private var pageExport: PageExport {
+            if let madePageExport { return madePageExport }
+            let made = PageExport(
+                choose: { [weak self] name, done in
+                    guard let self else { return done(nil) }
+                    (self.chooseExportDestination ?? self.runExportPanel)(name, done)
+                },
+                tellUser: { [weak self] why in
+                    guard let self, let view = self.zoomedView else { return }
+                    self.presentPageAlert(
+                        self.pageAlert(why, buttons: PageDialogs.alertButtons), in: view) { _ in }
+                })
+            madePageExport = made
+            return made
+        }
+
+        @MainActor private func runExportPanel(_ name: String, _ done: @escaping @MainActor (URL?) -> Void) {
+            if let existing = filePanel {
+                existing.makeKeyAndOrderFront(nil)
+                return done(nil)
+            }
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.isExtensionHidden = false
+            if let type = UTType(filenameExtension: (name as NSString).pathExtension) {
+                panel.allowedContentTypes = [type]
+                panel.allowsOtherFileTypes = true
+            }
+            panel.nameFieldStringValue = name
+            filePanel = panel
+            presentFilePanel(panel) { [weak self] response in
+                self?.filePanel = nil
+                let chosen = response == .OK ? panel.url : nil
+                MainActor.assumeIsolated { done(chosen) }
             }
         }
 
@@ -682,7 +735,24 @@ struct AppWindowView: NSViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            // A `download` link is a file to save (#135). Allowed, it would open
+            // in place of PsyNeuView.
+            if navigationAction.shouldPerformDownload {
+                let isMainFrame = navigationAction.sourceFrame.isMainFrame
+                decisionHandler(MainActor.assumeIsolated { pageExport.policy(isMainFrame: isMainFrame) })
+                return
+            }
             decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
+        ) {
+            MainActor.assumeIsolated { pageExport.began(download) }
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            MainActor.assumeIsolated { pageExport.pageChanged() }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
