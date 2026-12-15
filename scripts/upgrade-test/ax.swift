@@ -96,7 +96,9 @@ case "menu":
         return true
     }
     guard let found else { exit(4) }
-    print("chose: \(name(found, depth: 0))")
+    // Choosing one that is greyed out does nothing, and macOS doesn't say so.
+    let grey = attribute(found, kAXEnabledAttribute) as? Bool == false ? " (greyed out)" : ""
+    print("chose: \(name(found, depth: 0))\(grey)")
     let result = AXUIElementPerformAction(found, kAXPressAction as CFString)
     exit(result == .success || result == .cannotComplete ? 0 : 5)
 default:

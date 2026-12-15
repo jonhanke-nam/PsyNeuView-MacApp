@@ -595,12 +595,18 @@ def diary_export(feed, offer):
     before = pid()
 
     def menu(pattern):
-        wait(f"the menu item “{pattern}”", lambda: ax("menu", BUNDLE, pattern).returncode == 0, 30)
-        say(f"chose: {pattern}")
+        def attempt():
+            r = ax("menu", BUNDLE, pattern)
+            return r.stdout.strip() if r.returncode == 0 else None
+        say(wait(f"the menu item “{pattern}”", attempt, 30))
 
     menu("^Start Diary Session…$")
     press("^Start recording$")
     recording = wait("the diary to record", lambda: (api("/api/diary")["active"] or {}).get("id"), 30)
+    # The server knows before the page has closed the question, and behind a
+    # modal dialog the page takes no menu command. While one is open its
+    # toolbar isn't in the accessibility tree.
+    wait("the question to close", lambda: "button: Recording" in screen(), 30, 0.2)
     menu("^Diary…$")
     press("^Export to Markdown$")
     press("^Save$", 60, where="panel")
