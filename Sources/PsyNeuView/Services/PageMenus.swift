@@ -443,7 +443,7 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
         for entry in state?.recent ?? [] {
             let detail = entry.detail.flatMap { $0.isEmpty ? nil : " — \($0)" } ?? ""
             let item = row(entry.title + detail, Request(command: .openRecent, which: entry.which))
-            item.toolTip = entry.which
+            item.toolTip = (entry.which as NSString).abbreviatingWithTildeInPath
             recent.addItem(item)
         }
         if recent.items.isEmpty {

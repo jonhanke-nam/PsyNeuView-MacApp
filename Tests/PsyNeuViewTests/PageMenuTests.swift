@@ -153,6 +153,18 @@ final class PageMenuTests: XCTestCase {
         XCTAssertFalse(m.validateMenuItem(try item(.diary, in: m)))
     }
 
+    /// The tooltip says ~ for the home folder; the item still opens the full path (PsyNeuView#767).
+    func testARecentModelsTooltipShortensTheHomeFolder() throws {
+        let m = menus()
+        let path = NSHomeDirectory() + "/PsyNeuView Projects/a.py"
+        context = page(["recent": [["which": path, "title": "a.py"]]])
+        let recent = try submenu("Open Recent", of: m.file)
+        open(recent)
+        XCTAssertEqual(recent.items[0].toolTip, "~/PsyNeuView Projects/a.py")
+        m.choose(recent.items[0])
+        XCTAssertEqual(sent, [.init(command: .openRecent, which: path)])
+    }
+
     func testRecentModelsAndWalkthroughsAreThePages() throws {
         let m = menus()
         let recent = try submenu("Open Recent", of: m.file)
