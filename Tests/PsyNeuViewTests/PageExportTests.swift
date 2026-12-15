@@ -269,8 +269,10 @@ final class PageExportTests: XCTestCase {
     }
 
     /// The panel itself, as a sheet on a window. On CI only: it is a real
-    /// window, and a test never opens one on somebody's screen.
-    func testTheSavePanelOffersTheNameAndSavesThere() async throws {
+    /// window, and a test never opens one on somebody's screen. Not async:
+    /// the panel runs the run loop itself, which Swift's task allocator
+    /// aborts on ("freed pointer was not the last allocation").
+    func testTheSavePanelOffersTheNameAndSavesThere() throws {
         guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" else {
             throw XCTSkip("opens a window; runs on CI")
         }
@@ -282,29 +284,52 @@ final class PageExportTests: XCTestCase {
         window.orderFrontRegardless()
         defer { window.close() }
         page.coordinator.chooseExportDestination = nil
-        let before = try await page.state()
+        let mark = try XCTUnwrap(spinJS("window.mark") as? String)
         for (name, mime) in [
             ("stroop.mdf.yaml", "application/x-yaml"), ("stroop.run.json", "application/json"),
             ("stroop.csv", "text/csv"), ("stroop.pnlproject", "application/zip"), ("diary.md", "text/markdown"),
             ("stroop.py", "text/x-python"),
         ] {
-            try await page.js("current('\(name)', 'contents', '\(mime)')")
-            try await ExportPage.wait("the save panel for \(name)") { window.attachedSheet is NSSavePanel }
+            _ = spinJS("current('\(name)', 'contents', '\(mime)'), true")
+            XCTAssertTrue(spin { window.attachedSheet is NSSavePanel }, "no save panel for \(name)")
             let panel = try XCTUnwrap(window.attachedSheet as? NSSavePanel)
             XCTAssertEqual(panel.nameFieldStringValue, name)
             panel.directoryURL = folder
-            try await Task.sleep(nanoseconds: 1_000_000_000)
+            _ = spin(1) { false }
             panel.ok(nil)
-            let out = try await outcome()
-            XCTAssertEqual(out["name"], name, "\(out)")
+            XCTAssertTrue(spin { self.spinJS("outcome") is String }, "no outcome for \(name)")
+            let out = spinJS("outcome") as? String ?? ""
+            XCTAssertTrue(out.contains("\"name\":\"\(name)\""), out)
             XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8), "contents")
-            try await ExportPage.wait("the sheet to close") { window.attachedSheet == nil }
+            XCTAssertTrue(spin { window.attachedSheet == nil })
         }
-        try await page.js("current('no.csv', '1', 'text/csv')")
-        try await ExportPage.wait("the save panel") { window.attachedSheet is NSSavePanel }
+        _ = spinJS("current('no.csv', '1', 'text/csv'), true")
+        XCTAssertTrue(spin { window.attachedSheet is NSSavePanel })
         (window.attachedSheet as? NSSavePanel)?.cancel(nil)
-        let out = try await outcome()
-        XCTAssertEqual(out, ["status": "canceled"])
-        try await assertPageUnchanged(before)
+        XCTAssertTrue(spin { self.spinJS("outcome") is String })
+        XCTAssertEqual(spinJS("outcome") as? String, "{\"status\":\"canceled\"}")
+        _ = spin(2.6) { false }
+        XCTAssertEqual(spinJS("window.mark") as? String, mark)
+    }
+
+    /// Run the run loop until `done`, or for `seconds`.
+    private func spin(_ seconds: Double = 20, until done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if done() { return true }
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        return false
+    }
+
+    private func spinJS(_ script: String) -> Any? {
+        var answer: Any?
+        var answered = false
+        page.webView.evaluateJavaScript(script) { result, _ in
+            answer = result
+            answered = true
+        }
+        _ = spin { answered }
+        return answer
     }
 }
