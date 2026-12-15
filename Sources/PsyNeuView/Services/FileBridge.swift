@@ -31,6 +31,9 @@ import Foundation
 ///         hides or disables its Show in Finder button, so the app side
 ///         needs no version check.
 ///
+///     { op: "export" | "exportResult", id }: a file the page made, saved
+///         where the person chooses. See PageExport.
+///
 /// The panels for `open` and `saveAs` are UI and live with the web view
 /// (`AppWindowView.Coordinator`). The decisions — what the message asked
 /// for, whether it can be done, what to answer — are here as pure functions,

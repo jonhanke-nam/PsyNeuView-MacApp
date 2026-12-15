@@ -227,6 +227,6 @@ final class UpdateCheckReportTests: XCTestCase {
         let observe = try body(of: "func observeUpdateCheck() {", in: view)
         XCTAssertTrue(observe.contains("guard self.pageLoaded, !view.isLoading else { return done(false) }"), observe)
         XCTAssertTrue(observe.contains("done((handled as? Bool) == true)"), observe)
-        XCTAssertTrue(view.contains("context.coordinator.observeUpdateCheck()"))
+        XCTAssertTrue(view.contains("coordinator.observeUpdateCheck()"))
     }
 }

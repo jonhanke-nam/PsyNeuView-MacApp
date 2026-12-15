@@ -459,6 +459,9 @@ struct AppWindowView: NSViewRepresentable {
                 runBridgeSavePanel(body, replyHandler)
             case "reveal":
                 revealInFinder(body, replyHandler)
+            case let op where PageExport.opNames.contains(op):
+                let isMainFrame = message.frameInfo.isMainFrame
+                MainActor.assumeIsolated { pageExport.handle(body, isMainFrame: isMainFrame, reply: replyHandler) }
             default:
                 replyHandler(nil, "pnvFile: unknown op '\(op)'")
             }
@@ -562,6 +565,50 @@ struct AppWindowView: NSViewRepresentable {
             panel.begin { response in
                 let path = (response == .OK) ? panel.url?.path : nil
                 replyHandler(["path": path ?? NSNull()] as [String: Any], nil)
+            }
+        }
+
+        // MARK: Exports (#135)
+
+        /// Where an export goes. The app asks with the save panel; tests answer
+        /// for the person.
+        @MainActor var chooseExportDestination: PageExport.Choose?
+        private var madePageExport: PageExport?
+        /// The page's exports, made on first use. See PageExport.
+        @MainActor private var pageExport: PageExport {
+            if let madePageExport { return madePageExport }
+            let made = PageExport(
+                choose: { [weak self] name, done in
+                    guard let self else { return done(nil) }
+                    (self.chooseExportDestination ?? self.runExportPanel)(name, done)
+                },
+                tellUser: { [weak self] why in
+                    guard let self, let view = self.zoomedView else { return }
+                    self.presentPageAlert(
+                        self.pageAlert(why, buttons: PageDialogs.alertButtons), in: view) { _ in }
+                })
+            madePageExport = made
+            return made
+        }
+
+        @MainActor private func runExportPanel(_ name: String, _ done: @escaping @MainActor (URL?) -> Void) {
+            if let existing = filePanel {
+                existing.makeKeyAndOrderFront(nil)
+                return done(nil)
+            }
+            let panel = NSSavePanel()
+            panel.canCreateDirectories = true
+            panel.isExtensionHidden = false
+            if let type = UTType(filenameExtension: (name as NSString).pathExtension) {
+                panel.allowedContentTypes = [type]
+                panel.allowsOtherFileTypes = true
+            }
+            panel.nameFieldStringValue = name
+            filePanel = panel
+            presentFilePanel(panel) { [weak self] response in
+                self?.filePanel = nil
+                let chosen = response == .OK ? panel.url : nil
+                MainActor.assumeIsolated { done(chosen) }
             }
         }
 
@@ -671,7 +718,24 @@ struct AppWindowView: NSViewRepresentable {
                 decisionHandler(.cancel)
                 return
             }
+            // A `download` link is a file to save (#135). Allowed, it would open
+            // in place of PsyNeuView.
+            if navigationAction.shouldPerformDownload {
+                let isMainFrame = navigationAction.sourceFrame.isMainFrame
+                decisionHandler(MainActor.assumeIsolated { pageExport.policy(isMainFrame: isMainFrame) })
+                return
+            }
             decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
+        ) {
+            MainActor.assumeIsolated { pageExport.began(download) }
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            MainActor.assumeIsolated { pageExport.pageChanged() }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
