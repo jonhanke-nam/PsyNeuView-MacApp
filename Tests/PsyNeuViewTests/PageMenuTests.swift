@@ -157,7 +157,7 @@ final class PageMenuTests: XCTestCase {
     func testARecentModelsTooltipShortensTheHomeFolder() throws {
         let m = menus()
         let path = NSHomeDirectory() + "/PsyNeuView Projects/a.py"
-        context = page(["recent": [["which": path, "title": "a.py"]]])
+        context = page(["items": [String: Any](), "recent": [["which": path, "title": "a.py"]]])
         let recent = try submenu("Open Recent", of: m.file)
         open(recent)
         XCTAssertEqual(recent.items[0].toolTip, "~/PsyNeuView Projects/a.py")

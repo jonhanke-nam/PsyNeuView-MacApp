@@ -6,7 +6,7 @@ import XCTest
 /// does (an older PsyNeuView) leaves it to the app. Restart to update, chosen
 /// with every window closed, used to be lost there.
 @MainActor
-final class LatePageCommandTests: XCTestCase {
+final class LatePageCommandTests: XCTestCase, @unchecked Sendable {
     private var page: ExportPage?
     private var unhandled: [String] = []
     private var observer: NSObjectProtocol?
