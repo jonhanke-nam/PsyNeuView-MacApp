@@ -26,7 +26,10 @@ signature, untouched. `--keys test`, for pull requests, which have no signing
 key, swaps the key in the copies' Info.plist for one made for this run and
 signs them again ad hoc; the code is the same, the identity is not.
 
-Usage: run.py --old old.dmg|url --new new.dmg --case <case> --keys test|real
+Usage: run.py --old old.dmg|url --new new.dmg --cases <case,…> --keys test|real
+
+Several cases run one after another on one runner, each upgrading what the last
+one left to the next version: the same build, under the next number.
 """
 import argparse, json, os, plistlib, re, shutil, subprocess, sys, time, urllib.request
 
@@ -98,8 +101,6 @@ def trust_the_test_feed():
     run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={HOST}", "-keyout", key, "-out", csr)
     run("openssl", "x509", "-req", "-sha256", "-days", "2", "-in", csr, "-CA", ca, "-CAkey", ca_key,
         "-CAcreateserial", "-extfile", ext, "-out", cert)
-    # Changing trust asks on screen unless the runner allows it first.
-    run("sudo", "security", "authorizationdb", "write", "com.apple.trust-settings.admin", "allow")
     run("sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", ca)
     run("sudo", "sh", "-c", f"printf '127.0.0.1 {HOST}\\n::1 {HOST}\\n' >> /etc/hosts; dscacheutil -flushcache; killall -HUP mDNSResponder")
     return cert, key
@@ -112,6 +113,7 @@ class Feed:
         self.log = os.path.join(OUT, "feed-requests.jsonl")
         os.makedirs(self.files, exist_ok=True)
         self.state = {"items": [], "rate": 0}
+        self.seen = 0
         self.set()
         open(self.log, "w").close()
         os.chmod(self.log, 0o666)
@@ -131,7 +133,11 @@ class Feed:
         os.chmod(self.control, 0o666)
 
     def requests(self, what):
-        return [e for e in map(json.loads, open(self.log)) if e["what"] == what]
+        """What was asked for since the last `forget`."""
+        return [e for e in map(json.loads, open(self.log).readlines()[self.seen:]) if e["what"] == what]
+
+    def forget(self):
+        self.seen = len(open(self.log).readlines())
 
     def stop(self):
         run("sudo", "kill", str(self.process.pid), check=False)
@@ -239,6 +245,14 @@ def press(pattern, seconds=30):
     say(said)
 
 
+def choose(pattern):
+    """A menu bar item."""
+    r = ax("menu", BUNDLE, pattern)
+    if r.returncode != 0:
+        raise Failed(f"no menu item matching “{pattern}”")
+    say(r.stdout.strip())
+
+
 def pid():
     out = run("pgrep", "-f", f"^{APP}/Contents/MacOS/PsyNeuView", check=False).split()
     return int(out[0]) if out else None
@@ -292,13 +306,13 @@ def default(key, value=None, kind="-string"):
     run("defaults", "write", BUNDLE, key, kind, value)
 
 
-def install_and_set_up(app, automatic):
+def install_and_set_up(app, candidates):
     version = info(app)["CFBundleShortVersionString"]
     say(f"Installing PsyNeuView {version}")
     run("ditto", app, APP)
     # Already answered, so no question stands in front of the update.
     default("autoInstallAsked", "true", "-bool")
-    default("SUAutomaticallyUpdate", "true" if automatic else "false", "-bool")
+    default("receiveReleaseCandidates", "true" if candidates else "false", "-bool")
     report = os.path.join(WORK, "boot.json")
     options = ["--env", "PSYNEUVIEW_NONINTERACTIVE=1", "--env", f"PSYNEUVIEW_BOOT_REPORT={report}"]
     if os.environ.get("PSYNEUVIEW_PNL_REF"):
@@ -349,70 +363,209 @@ def healthy():
 
 
 # ── The cases ───────────────────────────────────────────────────────────────
+#
+# Each takes the feed and `offer()`, which makes the next version to offer, and
+# returns the version that must be running at the end.
 
 SLOW = 500_000  # bytes a second: about two and a half minutes for the DMG
 
 
-def relaunch_with(feed, offer, rate):
+def relaunch_with(feed, new, rate, automatic=True, downloads=True):
     """Open the app as a person does, with a newer version already out: the
     launch check finds it 5 s in, as on 2026-12-15."""
-    feed.set(items=[offer], rate=rate)
+    if pid():
+        quit_app()
+    default("SUAutomaticallyUpdate", "true" if automatic else "false", "-bool")
+    feed.forget()
+    feed.set(items=[new], rate=rate, cut_after=None, stall_after=None)
     open_app()
     wait("the page", page_is_up, 300, 1)
-    wait("the download to begin", lambda: feed.requests("download"), 60)
-    say(f"Downloading {offer['version']}; the app says: {update_words()}")
+    if downloads:
+        wait("the download to begin", lambda: feed.requests("download"), 60)
+    say(f"{new['version']} is out; the app says: {update_words()}")
+    return pid()
 
 
-def one_click(feed, old, new):
-    """Install and restart, once, while the update downloads."""
-    relaunch_with(feed, new, SLOW)
-    before = pid()
+def says(pattern, seconds=30):
+    found = wait(f"the app to say “{pattern}”", lambda: re.search(pattern, screen()), seconds, 0.5)
+    say(f"It says: {found.group(0)}")
+
+
+def click_during_download(new):
+    press("^Restart when ready$")
+    says(f"PsyNeuView will restart when {re.escape(new['version'])} has downloaded", 10)
+
+
+def let_it_finish(feed):
+    if feed.requests("sent"):
+        raise Failed("the download had already finished, so this didn't test a click during it")
+    feed.set(rate=0)
+    wait("the download to finish", lambda: feed.requests("sent"), 120)
+
+
+def one_click(feed, offer):
+    """Restart when ready, once, while the update downloads by itself."""
+    new = offer()
+    before = relaunch_with(feed, new, SLOW)
+    says(r"Downloading \S+… \d+%", 60)
+    shot("one-click-1-downloading")
+    click_during_download(new)
+    shot("one-click-2-remembered")
+    let_it_finish(feed)
+    # Nothing else is pressed.
+    require_running(new["version"], before)
+    return new
+
+
+def one_click_off(feed, offer):
+    """Automatic install off: Install and restart downloads, then restarts."""
+    new = offer()
+    before = relaunch_with(feed, new, SLOW, automatic=False, downloads=False)
+    says(f"PsyNeuView {re.escape(new['version'])} is available", 60)
+    if feed.requests("download"):
+        raise Failed("it downloaded without being asked, with automatic install off")
+    press("^Install and restart$")
+    says(f"PsyNeuView will restart when {re.escape(new['version'])} has downloaded", 60)
+    let_it_finish(feed)
+    require_running(new["version"], before)
+    return new
+
+
+def earlier_version(feed, offer):
+    """A version already published, whatever it does with the click."""
+    new = offer()
+    before = relaunch_with(feed, new, SLOW)
     if remembers_clicks():
-        wait("the download's progress", lambda: re.search(r"Downloading \S+… \d+%", screen()), 60)
-        shot("1-downloading")
-        press("^Restart when ready$")
-        wait("the click to be shown", lambda: f"PsyNeuView will restart when {new['version']} has downloaded" in screen(), 10)
-        shot("2-click-remembered")
-        say(f"One click, remembered: {update_words()}")
-        if feed.requests("sent"):
-            raise Failed("the download had already finished, so this didn't test a click during it")
-        feed.set(rate=0)
-        wait("the download to finish", lambda: feed.requests("sent"), 120)
-        # Nothing else is pressed.
+        click_during_download(new)
+        let_it_finish(feed)
     else:
         press("^Install and restart$")
         time.sleep(5)
-        ignored = pid() == before and not feed.requests("sent")
-        say(f"{old} has the reported bug: the click during the download {'did nothing' if ignored else 'worked'}")
-        feed.set(rate=0)
-        wait("the update to be ready", lambda: re.search(r"button: Restart to update to", screen()), 300)
-        shot("2-ready")
-        press("^Restart to update to ")
+        did_nothing = pid() == before and not feed.requests("sent")
+        say(f"This version has the reported bug: the click during the download "
+            f"{'did nothing' if did_nothing else 'did something'}")
+        shot("earlier-1-click-during-download")
+        let_it_finish(feed)
+        press("^Restart to update to ", 300)
     require_running(new["version"], before)
+    return new
+
+
+def slow_then_stuck(feed, offer):
+    """A slow connection that then goes silent: each is said, and Try again works."""
+    new = offer()
+    before = relaunch_with(feed, new, 150_000)
+    click_during_download(new)
+    says(r"Slow connection: about \d+ min left", 90)
+    shot("slow-1")
+    feed.set(stall_after=1)
+    says("Nothing is arriving; still trying", 60)
+    shot("slow-2-stuck")
+    says(r"stopped: nothing arrived", 120)
+    shot("slow-3-failed")
+    feed.forget()
+    feed.set(stall_after=None, rate=SLOW)
+    press("^Try again$")
+    says(f"PsyNeuView will restart when {re.escape(new['version'])} has downloaded", 60)
+    let_it_finish(feed)
+    require_running(new["version"], before)
+    return new
+
+
+def interrupted(feed, offer):
+    """The connection is cut part way: it says so, and Try again works."""
+    new = offer()
+    before = relaunch_with(feed, new, SLOW)
+    click_during_download(new)
+    feed.set(cut_after=1)
+    says("was cut off", 60)
+    shot("interrupted-1")
+    if pid() != before:
+        raise Failed("the app restarted although the download was cut off")
+    feed.forget()
+    feed.set(cut_after=None)
+    press("^Try again$")
+    says(f"PsyNeuView will restart when {re.escape(new['version'])} has downloaded", 60)
+    let_it_finish(feed)
+    require_running(new["version"], before)
+    return new
+
+
+def quit_during_download(feed, offer):
+    """Quitting part way asks first; the next launch starts over and finishes."""
+    new = offer()
+    old = running_version()
+    relaunch_with(feed, new, SLOW)
+    choose("^Quit PsyNeuView$")
+    says("If you quit now, the download starts over next time", 20)
+    shot("quit-1-asks")
+    press("^Keep downloading$")
+    says(r"Downloading \S+…", 20)
+    choose("^Quit PsyNeuView$")
+    press("^Quit$", 20)
+    wait("PsyNeuView to quit", lambda: not pid(), 60)
+    time.sleep(10)
+    if pid() or info(APP)["CFBundleShortVersionString"] != old:
+        raise Failed("a download cut off by quitting installed something")
+    before = relaunch_with(feed, new, SLOW)
+    click_during_download(new)
+    let_it_finish(feed)
+    require_running(new["version"], before)
+    return new
+
+
+def newer_while_waiting(feed, offer):
+    """One version has downloaded when a newer one comes out: one restart
+    reaches the newer (#120)."""
+    first, newer = offer(), offer()
+    before = relaunch_with(feed, first, 0)
+    says(f"Restart to update to {re.escape(first['version'])}", 300)
+    feed.forget()
+    feed.set(items=[newer, first], rate=SLOW)
+    choose("^Check for App Updates")
+    says(rf"Downloading {re.escape(newer['version'])}…", 60)
+    shot("newer-1-replacing")
+    click_during_download(newer)
+    let_it_finish(feed)
+    require_running(newer["version"], before)
+    return newer
 
 
 def remembers_clicks():
-    """Whether this app has #130: its Info.plist can't say, its words can."""
-    binary = os.path.join(APP, "Contents/MacOS/PsyNeuView")
-    with open(binary, "rb") as f:
+    """Whether the installed app has #130."""
+    with open(os.path.join(APP, "Contents/MacOS/PsyNeuView"), "rb") as f:
         return b"pnv:app-update-progress" in f.read()
 
 
-CASES = {"one-click": one_click}
+CASES = {
+    "one-click": one_click, "one-click-off": one_click_off, "earlier-version": earlier_version,
+    "slow-then-stuck": slow_then_stuck, "interrupted": interrupted,
+    "quit-during-download": quit_during_download, "newer-while-waiting": newer_while_waiting,
+}
 
 
 # ── The run ─────────────────────────────────────────────────────────────────
 
+def next_version(version):
+    major, minor, patch = version.split("-")[0].split(".")
+    return f"{major}.{minor}.{int(patch) + 1}"
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--old", required=True, help="the installed version: a DMG, its address, or an .app")
-    p.add_argument("--new", required=True, help="the version it is offered")
-    p.add_argument("--case", choices=CASES, default="one-click")
+    p.add_argument("--new", required=True, help="the build it is offered: a DMG or an .app")
+    p.add_argument("--cases", required=True, help=f"from: {', '.join(CASES)}")
     p.add_argument("--keys", choices=["test", "real"], default="test")
     p.add_argument("--signature", help="the new DMG's real signature (--keys real)")
     p.add_argument("--old-version", help="call the installed copy this version (--keys test)")
-    p.add_argument("--new-version", help="call the offered copy this version (--keys test)")
+    p.add_argument("--new-version", help="call the first offered copy this version (--keys test)")
     a = p.parse_args()
+    cases = a.cases.split(",")
+    if unknown := [c for c in cases if c not in CASES]:
+        sys.exit(f"no such case: {', '.join(unknown)}")
+    if a.keys == "real" and (cases != ["earlier-version"] or not a.signature or not a.new.endswith(".dmg")):
+        sys.exit("--keys real offers one real DMG with its --signature, so it runs only earlier-version")
     refuse_a_persons_mac()
     os.makedirs(OUT)
     for tool in ("ax", "edkey"):
@@ -420,41 +573,56 @@ def main():
     if ax("trusted").stdout.strip() != "1":
         raise Failed("macOS won't let this runner press buttons (no accessibility permission)")
 
-    old = app_from(a.old, "old")
-    new = app_from(a.new, "new")
+    old, new = app_from(a.old, "old"), app_from(a.new, "new")
     files = os.path.join(WORK, "files")
     os.makedirs(files)
+    private = public = None
     if a.keys == "test":
         private, public = run(os.path.join(WORK, "edkey"), "new").split()
         rekey(old, public, a.old_version)
-        rekey(new, public, a.new_version)
-        dmg = package(new, files)
-        signature = run(os.path.join(WORK, "edkey"), "sign", dmg, stdin=private)
-    else:
-        if not a.signature or not a.new.endswith(".dmg"):
-            sys.exit("--keys real needs the new version's DMG and its --signature")
-        dmg = shutil.copy(a.new, files)
-        signature = a.signature
-    offer = item(new, dmg, signature)
-    old_version = info(old)["CFBundleShortVersionString"]
-    say(f"{old_version} → {offer['version']}, {a.case}, {a.keys} key")
+    upcoming = a.new_version
 
-    feed = Feed(*trust_the_test_feed())
+    def offer():
+        """The next version to offer, packed and signed."""
+        nonlocal upcoming
+        if a.keys == "real":
+            return item(new, shutil.copy(a.new, files), a.signature)
+        rekey(new, public, upcoming or next_version(info(new)["CFBundleShortVersionString"]))
+        upcoming = None
+        dmg = package(new, files)
+        return item(new, dmg, run(os.path.join(WORK, "edkey"), "sign", dmg, stdin=private))
+
+    version = info(old)["CFBundleShortVersionString"]
+    say(f"Starting from {version}, {a.keys} key")
+    feed, case = None, "setting up"
     try:
-        install_and_set_up(old, automatic=True)
-        CASES[a.case](feed, old_version, offer)
-        require_intact()
-        say(f"PASSED: {old_version} → {offer['version']}, {a.case}")
+        feed = Feed(*trust_the_test_feed())
+        install_and_set_up(old, candidates="-rc" in version or "-rc" in info(new)["CFBundleShortVersionString"])
+        for case in cases:
+            say(f"── {case}: {CASES[case].__doc__.splitlines()[0]}")
+            reached = CASES[case](feed, offer)["version"]
+            require_intact()
+            say(f"PASSED {case}: {version} → {reached}")
+            summary(f"- Passed: **{case}**, {version} → {reached}")
+            version = reached
     except (Failed, OSError, subprocess.SubprocessError) as e:
         say(f"FAILED: {e}")
         say("On screen:\n" + screen())
         shot("failed")
+        summary(f"- **Failed**: {case}: {e}")
         sys.exit(1)
     finally:
         logs = f"{HOME}/Library/Logs/PsyNeuView"
         if os.path.isdir(logs):
             shutil.copytree(logs, os.path.join(OUT, "app-logs"), dirs_exist_ok=True)
-        feed.stop()
+        if feed:
+            feed.stop()
+
+
+def summary(line):
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a") as f:
+            f.write(line + "\n")
 
 
 if __name__ == "__main__":
