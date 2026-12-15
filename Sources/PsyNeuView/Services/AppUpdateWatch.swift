@@ -207,13 +207,12 @@ enum AppUpdateWatch {
         }
     }
 
-    /// Whether Sparkle may run a check (#81). A check the person asked for
-    /// ("Check for Updates…", Install in the page) and a quiet
-    /// information-only check always may. A background check runs only when
-    /// the app asked for it: one Sparkle starts on its own timer could open
-    /// its modal alert.
-    static func mayCheck(_ kind: SPUUpdateCheck, appAskedForBackgroundCheck: Bool) -> Bool {
-        kind != .updatesInBackground || appAskedForBackgroundCheck
+    /// Whether Sparkle may run a check (#81). The app starts every check
+    /// itself, as one the person could watch and cancel (#130), so a
+    /// background check can only be one Sparkle started on its own timer: it
+    /// could open a modal alert, or download where nobody can see it.
+    static func mayCheck(_ kind: SPUUpdateCheck) -> Bool {
+        kind != .updatesInBackground
     }
 
     /// What to ask Sparkle at launch (#74).
@@ -271,25 +270,26 @@ final class AppUpdateObserver: NSObject, SPUUpdaterDelegate {
     /// Whether the person asked for release candidates (Settings > Developer).
     /// Read on every check, so a change takes effect at the next one.
     var receiveCandidates: () -> Bool = { false }
-    /// Called on the main thread when an update has downloaded and will
-    /// install when the app quits (#79), with the handler that installs it
-    /// and relaunches now (Restart now).
-    var onReadyToInstall: ((AppUpdateWatch.Found, @escaping () -> Void) -> Void)?
-
-    /// Set by the app just before it starts a background check (#81), and
-    /// used up when Sparkle asks whether it may run one. A background check
-    /// Sparkle starts on its own is refused, so its modal alert never opens
-    /// uninvited.
-    var appAskedForBackgroundCheck = false
-
+    /// Refuses every check Sparkle starts on its own (#81): the app starts
+    /// them all, through `AppUpdater`.
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
-        let asked = appAskedForBackgroundCheck
-        if updateCheck == .updatesInBackground { appAskedForBackgroundCheck = false }
-        guard AppUpdateWatch.mayCheck(updateCheck, appAskedForBackgroundCheck: asked) else {
+        guard AppUpdateWatch.mayCheck(updateCheck) else {
             throw NSError(domain: "PsyNeuView.AppUpdateWatch", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "PsyNeuView schedules its own update checks.",
             ])
         }
+    }
+
+    /// The page links to the release notes; a quiet check doesn't fetch them.
+    var showsReleaseNotes: () -> Bool = { true }
+    func updater(_ updater: SPUUpdater, shouldDownloadReleaseNotesForUpdate updateItem: SUAppcastItem) -> Bool {
+        showsReleaseNotes()
+    }
+
+    /// Called when Sparkle is done with a session and free for another (#130).
+    var onSessionEnded: (() -> Void)?
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: Error?) {
+        onSessionEnded?()
     }
 
     /// The feed, cache-busted at every check (#120).
@@ -308,23 +308,6 @@ final class AppUpdateObserver: NSObject, SPUUpdaterDelegate {
             releasedAt: item.date,
             isCandidate: item.channel == AppUpdateWatch.candidatesChannel)
         DispatchQueue.main.async { self.onChange?(found) }
-    }
-
-    /// Taking this over (returning true) keeps Sparkle from asking in its own
-    /// window: the page says the update is ready instead (#79). Sparkle still
-    /// installs it when the app quits.
-    func updater(
-        _ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
-        immediateInstallationBlock immediateInstallHandler: @escaping () -> Void
-    ) -> Bool {
-        let found = AppUpdateWatch.Found(
-            version: item.displayVersionString,
-            releaseNotesURL: item.releaseNotesURL?.absoluteString,
-            releasedAt: item.date,
-            isCandidate: item.channel == AppUpdateWatch.candidatesChannel)
-        guard let onReadyToInstall else { return false }
-        DispatchQueue.main.async { onReadyToInstall(found, immediateInstallHandler) }
-        return true
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {

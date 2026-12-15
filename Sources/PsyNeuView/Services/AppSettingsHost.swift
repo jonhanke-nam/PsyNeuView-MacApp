@@ -24,7 +24,8 @@ final class AppSettingsHost: SettingsBridgeHost {
     /// The app update Sparkle last found (#6); the app delegate keeps it
     /// current and posts `SettingsBridge.didChange` when it changes.
     var foundAppUpdate: AppUpdateWatch.Found?
-    /// Opens Sparkle's update window. The updater belongs to the app delegate.
+    /// Install and restart (#130): the download and the restart belong to the
+    /// app delegate.
     var onInstallAppUpdate: (() -> Void)?
     /// Re-reads the installed PsyNeuLink and updates the record (#9). The
     /// running environment belongs to the app delegate, so it does this.
@@ -46,6 +47,14 @@ final class AppSettingsHost: SettingsBridgeHost {
     var writeCheckForUpdates: ((Bool) -> Void)?
     /// Sparkle's last check, through the app delegate.
     var readLastUpdateCheck: (() -> Date?)?
+    /// Where a download is (#130), for the snapshot; the app delegate keeps it.
+    var progress = UpdateFlow.Progress()
+    var onUpdateStep: ((UpdateMenuTitles.UpdateStep) -> Void)?
+    var onDismissUpdateFailure: (() -> Void)?
+
+    /// Posted when `progress` changes; userInfo["detail"] its bridge value.
+    static let updateProgress = Notification.Name("PsyNeuView.appUpdateProgress")
+
     /// Installs the downloaded update and relaunches, once one is ready (#79).
     var installNow: (() -> Void)?
     /// The version this launch updated to (#79), until dismissed.
@@ -159,6 +168,11 @@ final class AppSettingsHost: SettingsBridgeHost {
     func installAppUpdate() {
         onInstallAppUpdate?()
     }
+
+    func updateProgress() -> [String: Any] { progress.bridgeValue }
+    func cancelUpdateRestart() { onUpdateStep?(.cancelRestart) }
+    func retryUpdate() { onUpdateStep?(.retry) }
+    func dismissUpdateFailure() { onDismissUpdateFailure?() }
 
     var pnlRecord: String { preferences.pnlSourceDescription }
 

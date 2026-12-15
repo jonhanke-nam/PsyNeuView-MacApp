@@ -265,6 +265,15 @@ struct AppWindowView: NSViewRepresentable {
                     SettingsBridge.eventScript(AppUpdateWatch.readyEvent, detail: ["version": version]),
                     completionHandler: nil)
             })
+            // Where an update's download is (#130).
+            settingsObservers.append(center.addObserver(
+                forName: AppSettingsHost.updateProgress, object: nil, queue: .main
+            ) { [weak self] note in
+                guard let self, self.pageLoaded,
+                      let detail = note.userInfo?["detail"] as? [String: Any] else { return }
+                self.zoomedView?.evaluateJavaScript(
+                    SettingsBridge.updateProgressScript(detail), completionHandler: nil)
+            })
         }
 
         /// Follow Help ▸ Keyboard Shortcuts for this window (PsyNeuView#292).

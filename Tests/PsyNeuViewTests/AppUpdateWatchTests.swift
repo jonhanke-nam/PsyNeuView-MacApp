@@ -260,25 +260,16 @@ final class AppOnlySchedulerTests: XCTestCase {
             AppUpdateWatch.launchCheck(updatesEnabled: true, automaticChecks: false, autoInstall: true), .none)
     }
 
-    /// A background check Sparkle starts on its own is refused; one the app
-    /// asked for runs. "Check for Updates…" (the person asked) and the quiet
-    /// information-only check always run.
-    func testOnlyTheAppStartsBackgroundChecks() {
-        XCTAssertFalse(AppUpdateWatch.mayCheck(.updatesInBackground, appAskedForBackgroundCheck: false))
-        XCTAssertTrue(AppUpdateWatch.mayCheck(.updatesInBackground, appAskedForBackgroundCheck: true))
-        XCTAssertTrue(AppUpdateWatch.mayCheck(.updates, appAskedForBackgroundCheck: false))
-        XCTAssertTrue(AppUpdateWatch.mayCheck(.updateInformation, appAskedForBackgroundCheck: false))
-    }
-
-    /// The observer's permission is used up by one background check, so a
-    /// later one Sparkle starts on its own is still refused.
-    func testTheAppsPermissionIsUsedOnce() {
+    /// A background check can only be one Sparkle started on its own: refused
+    /// (#81). Every check the app starts is one it can watch and cancel (#130).
+    func testSparklesOwnBackgroundChecksAreRefused() {
+        XCTAssertFalse(AppUpdateWatch.mayCheck(.updatesInBackground))
+        XCTAssertTrue(AppUpdateWatch.mayCheck(.updates))
+        XCTAssertTrue(AppUpdateWatch.mayCheck(.updateInformation))
         let observer = AppUpdateObserver()
         let updater = SPUUpdater(
             hostBundle: .main, applicationBundle: .main,
             userDriver: SPUStandardUserDriver(hostBundle: .main, delegate: nil), delegate: nil)
-        observer.appAskedForBackgroundCheck = true
-        XCTAssertNoThrow(try observer.updater(updater, mayPerform: .updatesInBackground))
         XCTAssertThrowsError(try observer.updater(updater, mayPerform: .updatesInBackground))
         XCTAssertNoThrow(try observer.updater(updater, mayPerform: .updates))
     }
