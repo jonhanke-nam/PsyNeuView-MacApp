@@ -4,7 +4,7 @@ import XCTest
 
 /// The native menus mirror the page's menu bar (PsyNeuView#729, owner
 /// 2026-12-11): the PsyNeuView menu item for item, Help in the page's order,
-/// and a Tutorials menu, each routed to the page.
+/// and the tutorials in both, each routed to the page.
 ///
 /// A text check over AppDelegate, like ReportEntryPointsTests: the menus are
 /// built there and can't be run without the app. The routing decisions are
@@ -35,6 +35,7 @@ final class MenuParityTests: XCTestCase {
             #"withTitle: "About \(AppIdentity.current.displayName)", action: #selector(showAbout)"#,
             "appMenu.addItem(appUpdateItem)",
             #"title: "Settings…", action: #selector(showSettings)"#,
+            #"to: appMenu, title: "Tutorials", action: nil).submenu = pageMenus.appTutorials"#,
             #"title: "Restart PsyNeuView", action: #selector(restartPsyNeuViewFromMenu)"#,
             #"title: "Restart Model Engine", action: #selector(restartModelEngineFromMenu)"#,
             "NSApp.servicesMenu = macServicesMenu",
@@ -48,7 +49,7 @@ final class MenuParityTests: XCTestCase {
         let app = try appDelegate()
         let order = positions([
             #"let helpMenu = NSMenu(title: "Help")"#,
-            #"to: helpMenu, title: "Tutorials and Walkthroughs", action: #selector(showTutorials)"#,
+            #"to: helpMenu, title: "Tutorials", action: nil).submenu = pageMenus.helpTutorials"#,
             "helpMenu.addItem(NSMenuItem.separator())",
             #"to: helpMenu, title: "Keyboard Shortcuts", action: #selector(showKeyboardShortcuts)"#,
             #"to: helpMenu, title: "View Logs", action: #selector(showLogWindow)"#,
@@ -70,7 +71,8 @@ final class MenuParityTests: XCTestCase {
         let app = try appDelegate()
         let order = positions([
             "mainMenu.addItem(appMenuItem)",
-            "for menu in [fileMenu, pageMenus.edit, viewMenu, tutorialsMenu] {",
+            "for menu in [fileMenu, pageMenus.edit, viewMenu] {",
+            "mainMenu.addItem(pageMenus.tutorialsItem)",
             "mainMenu.addItem(devMenuItem)",
             "mainMenu.addItem(windowMenuItem)",
             "mainMenu.addItem(helpMenuItem)",

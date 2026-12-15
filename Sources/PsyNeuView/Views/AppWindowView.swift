@@ -418,7 +418,10 @@ struct AppWindowView: NSViewRepresentable {
             }
             MainActor.assumeIsolated {
                 let outcome = SettingsBridge.handle(body, host: host)
-                if let state = outcome.menuState { menuState = state }
+                if let state = outcome.menuState {
+                    menuState = state
+                    NotificationCenter.default.post(name: PageMenus.stateDidChange, object: nil)
+                }
                 switch outcome.reply {
                 case .success(let reply):
                     replyHandler(reply, nil)

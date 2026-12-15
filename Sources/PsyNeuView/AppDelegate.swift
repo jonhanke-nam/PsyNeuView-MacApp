@@ -566,9 +566,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // App menu. Item for item the page's PsyNeuView ▾ (PsyNeuView#729,
         // owner 2026-12-11): About, Check for Updates…, Settings…, a divider,
-        // Restart PsyNeuView, Restart Model Engine; then the standard macOS
-        // items. About, Settings and the restarts route to the page; About is
-        // native only when there is no page.
+        // Tutorials (PsyNeuView#772), a divider, Restart PsyNeuView, Restart
+        // Model Engine; then the standard macOS items. About, Settings and the
+        // restarts route to the page; About is native only when there is no page.
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About \(AppIdentity.current.displayName)", action: #selector(showAbout), keyEquivalent: "")
         // The two update items. They act on different things — Sparkle replaces
@@ -602,6 +602,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenu.delegate = self
         // Opens PsyNeuView's own Settings in the app window (#200).
         addItem(to: appMenu, title: "Settings…", action: #selector(showSettings), binding: MenuShortcuts.settings)
+        appMenu.addItem(.separator())
+        addItem(to: appMenu, title: "Tutorials", action: nil).submenu = pageMenus.appTutorials
         appMenu.addItem(.separator())
         // The page asks about unsaved changes first, then has the app restart
         // (#121's restartPsyNeuView); with no page, the app restarts directly.
@@ -667,16 +669,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem(to: viewMenu, title: "Zoom Out", action: #selector(zoomOut), binding: MenuShortcuts.zoomOut)
         addItem(to: viewMenu, title: "Reset Window Zoom", action: #selector(zoomActualSize), binding: MenuShortcuts.actualSize)
 
-        // Tutorials opens the page's own menu, and below it lists the
-        // walkthroughs the page has, by section.
+        // Tutorials opens the page's own list, and below it lists the
+        // walkthroughs the page has, by section. Hidden unless the page shows
+        // its Tutorials menu too (PsyNeuView#772): the same list is in the
+        // PsyNeuView and Help menus.
         let tutorialsMenu = pageMenus.tutorials
         addItem(to: tutorialsMenu, title: "Tutorials and Walkthroughs…", action: #selector(showTutorials))
         pageMenus.finishTutorials()
 
-        for menu in [fileMenu, pageMenus.edit, viewMenu, tutorialsMenu] {
+        for menu in [fileMenu, pageMenus.edit, viewMenu] {
             let item = NSMenuItem()
             item.submenu = menu
             mainMenu.addItem(item)
+        }
+        mainMenu.addItem(pageMenus.tutorialsItem)
+        // As the page in front says, when it says so and when another is in front.
+        for name in [PageMenus.stateDidChange, NSWindow.didBecomeMainNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pageMenus.followTutorialsSetting() }
+            }
         }
 
         // Development menu. The dynamic parts — Developer-mode entries and the
@@ -713,7 +724,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // In the page's Help order (PsyNeuView#729): Tutorials first, a
         // divider, then Keyboard Shortcuts, View Logs, Report a Problem….
         let helpMenu = NSMenu(title: "Help")
-        addItem(to: helpMenu, title: "Tutorials and Walkthroughs", action: #selector(showTutorials))
+        addItem(to: helpMenu, title: "Tutorials", action: nil).submenu = pageMenus.helpTutorials
         helpMenu.addItem(NSMenuItem.separator())
         addItem(to: helpMenu, title: "Keyboard Shortcuts", action: #selector(showKeyboardShortcuts))
         // ⌘L stays on Development ▸ View Logs: one item owns the key.
@@ -2081,7 +2092,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         routeToPage(.init(command: .restartEngine)) { nativePageCommand(.restartEngine) }
     }
 
-    /// Help and Tutorials ▸ Tutorials and Walkthroughs: the page's Tutorials menu.
+    /// Tutorials ▸ Tutorials and Walkthroughs…: the page's own list.
     @objc func showTutorials() {
         routeToPage(.init(command: .openTutorials)) { nativePageCommand(.openTutorials) }
     }
