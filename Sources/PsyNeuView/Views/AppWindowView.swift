@@ -21,7 +21,7 @@ struct AppWindowView: NSViewRepresentable {
     var openAboutOnLoad = false
     /// Page commands chosen from a native menu while no app window was open
     /// (PsyNeuView#729), run once the page has loaded.
-    var pageCommandsOnLoad: Set<SettingsBridge.PageCommand> = []
+    var pageCommandsOnLoad: Set<SettingsBridge.PageRequest> = []
     /// The app's store of the page's own preferences (#218). Nil leaves the
     /// page's `localStorage` alone, as before.
     var pagePreferences: PagePreferencesStore? = nil
@@ -149,7 +149,10 @@ struct AppWindowView: NSViewRepresentable {
         /// About PsyNeuView before the page has loaded, the same way (#121).
         private var openAboutPending = false
         /// Page commands asked for before the page loaded (PsyNeuView#729).
-        private var pageCommandsPending: Set<SettingsBridge.PageCommand> = []
+        private var pageCommandsPending: Set<SettingsBridge.PageRequest> = []
+        /// How this page says its menu items look (#110). Nil until it says, so
+        /// always nil for a PsyNeuView from before it.
+        private(set) var menuState: PageMenuState?
         private let pagePreferences: PagePreferencesStore?
         private let openWindow: ((URL) -> Void)?
 
@@ -305,7 +308,7 @@ struct AppWindowView: NSViewRepresentable {
         }
 
         /// Follow the native menus' page commands for this window (PsyNeuView#729).
-        func observePageCommands(pending: Set<SettingsBridge.PageCommand>) {
+        func observePageCommands(pending: Set<SettingsBridge.PageRequest>) {
             pageCommandsPending = pending
             settingsObservers.append(NotificationCenter.default.addObserver(
                 forName: SettingsBridge.pageCommandRequested, object: nil, queue: .main
@@ -315,22 +318,25 @@ struct AppWindowView: NSViewRepresentable {
                       let raw = note.userInfo?["command"] as? String,
                       let command = SettingsBridge.PageCommand(rawValue: raw)
                 else { return }
-                self.runPageCommand(command)
+                self.runPageCommand(SettingsBridge.PageRequest(
+                    command: command, which: note.userInfo?["which"] as? String))
             })
         }
 
-        /// Send the page a command, now or once it has loaded. A loaded page
-        /// that doesn't handle it gets the native fallback.
-        func runPageCommand(_ command: SettingsBridge.PageCommand) {
-            guard pageLoaded, let view = zoomedView, !view.isLoading else {
-                pageCommandsPending.insert(command)
-                return
-            }
-            view.evaluateJavaScript(SettingsBridge.pageCommandScript(command)) { result, _ in
-                guard (result as? Bool) != true else { return }
+        /// Send the page a command, now or, for one that can wait, once it has
+        /// loaded. A page that doesn't take it gets the native fallback.
+        func runPageCommand(_ request: SettingsBridge.PageRequest) {
+            let unhandled = {
                 NotificationCenter.default.post(
                     name: SettingsBridge.pageCommandUnhandled, object: nil,
-                    userInfo: ["command": command.rawValue])
+                    userInfo: ["command": request.command.rawValue])
+            }
+            guard pageLoaded, let view = zoomedView, !view.isLoading else {
+                if request.command.waitsForPage { pageCommandsPending.insert(request) } else { unhandled() }
+                return
+            }
+            view.evaluateJavaScript(SettingsBridge.pageCommandScript(request)) { result, _ in
+                if (result as? Bool) != true { unhandled() }
             }
         }
 
@@ -346,6 +352,7 @@ struct AppWindowView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             pageLoaded = false
+            menuState = nil
         }
 
         private func handleSettingsMessage(
@@ -357,6 +364,7 @@ struct AppWindowView: NSViewRepresentable {
             }
             MainActor.assumeIsolated {
                 let outcome = SettingsBridge.handle(body, host: host)
+                if let state = outcome.menuState { menuState = state }
                 switch outcome.reply {
                 case .success(let reply):
                     replyHandler(reply, nil)
@@ -634,9 +642,9 @@ struct AppWindowView: NSViewRepresentable {
                 openShortcutsPending = false
                 webView.evaluateJavaScript(SettingsBridge.openShortcutsScript, completionHandler: nil)
             }
-            for command in pageCommandsPending {
+            for request in pageCommandsPending {
                 // Flag and event: the page reads the flag when it mounts.
-                webView.evaluateJavaScript(SettingsBridge.pageCommandScript(command), completionHandler: nil)
+                webView.evaluateJavaScript(SettingsBridge.pageCommandScript(request), completionHandler: nil)
             }
             pageCommandsPending.removeAll()
             if openAboutPending {

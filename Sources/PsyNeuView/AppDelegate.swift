@@ -6,7 +6,8 @@ import WebKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var devMenu: NSMenu!
-    private var viewMenu: NSMenu?
+    /// The File, Edit, View and Tutorials menus, which mirror the page's (#110).
+    private let pageMenus = PageMenus()
     /// The two App-menu update items, retitled each time the menu opens so
     /// each shows what it acts on. (#167)
     private var appUpdateItem: NSMenuItem?
@@ -511,12 +512,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func zoomOut() { WindowZoom.store(WindowZoom.zoomedOut(WindowZoom.stored())) }
     @objc func zoomActualSize() { WindowZoom.store(WindowZoom.reset) }
 
-    /// "Actual Size (125%)" while zoomed, so the menu says where you are.
+    /// "Reset Window Zoom (125%)" while zoomed, so the menu says where you are.
+    /// Not "Actual Size": that is the graph's, ⌘0, as in the page's View menu.
     private func refreshViewMenu(_ menu: NSMenu) {
         let level = WindowZoom.stored()
         for item in menu.items where item.action == #selector(zoomActualSize) {
             item.title = level == WindowZoom.reset
-                ? "Actual Size" : "Actual Size (\(WindowZoom.percentLabel(level)))"
+                ? "Reset Window Zoom" : "Reset Window Zoom (\(WindowZoom.percentLabel(level)))"
         }
     }
 
@@ -538,7 +540,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupMainMenu() {
-        let mainMenu = NSMenu()
+        let mainMenu = MainMenu()
+        mainMenu.pageMenus = pageMenus
+        pageMenus.context = { [weak self] in self?.pageMenuContext() ?? PageMenus.Context() }
+        pageMenus.send = { [weak self] in self?.choosePageItem($0) }
+        pageMenus.willShow = { [weak self] menu in self?.refreshViewMenu(menu) }
 
         // App menu. Item for item the page's PsyNeuView ▾ (PsyNeuView#729,
         // owner 2026-12-11): About, Check for Updates…, Settings…, a divider,
@@ -581,7 +587,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenu.addItem(.separator())
         // The page asks about unsaved changes first, then has the app restart
         // (#121's restartPsyNeuView); with no page, the app restarts directly.
-        addItem(to: appMenu, title: "Restart PsyNeuView", action: #selector(restartPsyNeuViewFromMenu))
+        addItem(to: appMenu, title: "Restart PsyNeuView", action: #selector(restartPsyNeuViewFromMenu),
+                binding: MenuShortcuts.restartServices)
         addItem(to: appMenu, title: "Restart Model Engine", action: #selector(restartModelEngineFromMenu))
 
         // The checkout update is a developer item (#214): checkouts are pulled
@@ -620,83 +627,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // File menu
-        let fileMenu = NSMenu(title: "File")
-        addItem(to: fileMenu, title: "New Window", action: #selector(showAppWindow), binding: MenuShortcuts.newWindow)
+        // File, Edit, View and Tutorials mirror the page's menus and run its
+        // commands (#110): PageMenus builds and refreshes them. Only what a Mac
+        // app does itself is added here: its windows, and their zoom.
+        let fileMenu = pageMenus.file
         fileMenu.addItem(.separator())
+        addItem(to: fileMenu, title: "New Window", action: #selector(showAppWindow), binding: MenuShortcuts.newWindow)
         addItem(to: fileMenu, title: "Close Window", action: #selector(NSWindow.performClose(_:)), binding: MenuShortcuts.closeWindow)
-        let fileMenuItem = NSMenuItem()
-        fileMenuItem.submenu = fileMenu
-        mainMenu.addItem(fileMenuItem)
 
-        // Edit menu. The app had none, so Cut/Copy/Paste/Select All appeared
-        // nowhere a Mac user looks for them — and Cmd+X was worse than missing,
-        // because the Services menu had claimed it (#123).
-        //
-        // nil targets on purpose: these travel the responder chain to whatever
-        // is focused, which for us is the WKWebView. Hard-wiring them to a
-        // target would break the moment focus moved.
-        // No Undo/Redo here, deliberately. PsyNeuView implements undo across the
-        // whole model — source, nodes, edges, layout — in its own history store,
-        // and takes over Cmd+Z inside the code editor on purpose. A menu item
-        // would match the key first and hand it to the web view as *text* undo,
-        // which would silently replace model undo with something much smaller.
-        let editMenu = NSMenu(title: "Edit")
-        addItem(to: editMenu, title: "Cut", action: #selector(NSText.cut(_:)), binding: MenuShortcuts.cut)
-        addItem(to: editMenu, title: "Copy", action: #selector(NSText.copy(_:)), binding: MenuShortcuts.copy)
-        addItem(to: editMenu, title: "Paste", action: #selector(NSText.paste(_:)), binding: MenuShortcuts.paste)
-        addItem(to: editMenu, title: "Select All",
-                action: #selector(NSText.selectAll(_:)), binding: MenuShortcuts.selectAll)
-        let editMenuItem = NSMenuItem()
-        editMenuItem.submenu = editMenu
-        mainMenu.addItem(editMenuItem)
-
-        // View menu: zoom the whole app window (#178). Everything in it is web
-        // content, so one page zoom enlarges the toolbar, panels and tutorial
-        // bar together. The About window keeps its own zoom: its key monitor
-        // sees these keys first while it is the key window.
-        let viewMenu = NSMenu(title: "View")
-        viewMenu.delegate = self
-        addItem(to: viewMenu, title: "Actual Size", action: #selector(zoomActualSize), binding: MenuShortcuts.actualSize)
+        // Zoom the whole app window (#178). Everything in it is web content, so
+        // one page zoom enlarges the toolbar, panels and tutorial bar together.
+        // The About window keeps its own zoom: its key monitor sees these keys
+        // first while it is the key window.
+        let viewMenu = pageMenus.view
+        viewMenu.addItem(.separator())
         addItem(to: viewMenu, title: "Zoom In", action: #selector(zoomIn), binding: MenuShortcuts.zoomIn)
         // ⌘= as well, hidden: the same physical key as ⌘+ without Shift.
         let unshifted = addItem(to: viewMenu, title: "Zoom In", action: #selector(zoomIn), binding: MenuShortcuts.zoomInUnshifted)
         unshifted.isHidden = true
         unshifted.allowsKeyEquivalentWhenHidden = true
         addItem(to: viewMenu, title: "Zoom Out", action: #selector(zoomOut), binding: MenuShortcuts.zoomOut)
-        self.viewMenu = viewMenu
-        let viewMenuItem = NSMenuItem()
-        viewMenuItem.submenu = viewMenu
-        mainMenu.addItem(viewMenuItem)
+        addItem(to: viewMenu, title: "Reset Window Zoom", action: #selector(zoomActualSize), binding: MenuShortcuts.actualSize)
 
-        // Tutorials, as in the page's menu bar (PsyNeuView#729): it opens the
-        // page's own Tutorials menu, where the walkthroughs are. Listing them
-        // here natively is MacApp#110's.
-        let tutorialsMenu = NSMenu(title: "Tutorials")
+        // Tutorials opens the page's own menu, and below it lists the
+        // walkthroughs the page has, by section.
+        let tutorialsMenu = pageMenus.tutorials
         addItem(to: tutorialsMenu, title: "Tutorials and Walkthroughs…", action: #selector(showTutorials))
-        let tutorialsMenuItem = NSMenuItem()
-        tutorialsMenuItem.submenu = tutorialsMenu
-        mainMenu.addItem(tutorialsMenuItem)
+        pageMenus.finishTutorials()
 
-        // Services menu
-        let servicesMenu = NSMenu(title: "Services")
-        // Cmd+Ctrl rather than bare Cmd (#123). These took Cmd+S, Cmd+X and
-        // Cmd+R — Save, Cut and Reload everywhere else on the platform — and the
-        // main menu matches key equivalents before the WKWebView sees them, so
-        // cutting a line of Python stopped the backend and saving a model
-        // started services instead.
-        //
-        // They are deliberate, infrequent actions; a two-modifier chord suits
-        // them. Stop Services keeps none at all: it is the destructive one, it
-        // is never urgent, and a stray keystroke should not be able to reach it.
-        addItem(to: servicesMenu, title: "Start Services",
-                action: #selector(startServices), binding: MenuShortcuts.startServices)
-        addItem(to: servicesMenu, title: "Stop Services", action: #selector(stopServices))
-        addItem(to: servicesMenu, title: "Restart Services",
-                action: #selector(restartServices), binding: MenuShortcuts.restartServices)
-        let servicesMenuItem = NSMenuItem()
-        servicesMenuItem.submenu = servicesMenu
-        mainMenu.addItem(servicesMenuItem)
+        for menu in [fileMenu, pageMenus.edit, viewMenu, tutorialsMenu] {
+            let item = NSMenuItem()
+            item.submenu = menu
+            mainMenu.addItem(item)
+        }
 
         // Development menu. The dynamic parts — Developer-mode entries and the
         // running backend port — are rebuilt on open (#43), but the fixed items
@@ -712,7 +675,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Window menu
         let windowMenu = NSMenu(title: "Window")
+        // The standard items, and macOS lists the open windows under them.
+        // Windows are the Mac's own; the page has no menu for them.
         addItem(to: windowMenu, title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), binding: MenuShortcuts.minimize)
+        addItem(to: windowMenu, title: "Zoom", action: #selector(NSWindow.performZoom(_:)))
+        windowMenu.addItem(.separator())
+        addItem(to: windowMenu, title: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)))
+        NSApp.windowsMenu = windowMenu
         let windowMenuItem = NSMenuItem()
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
@@ -955,12 +924,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// grounds that both act on the checkout — but it belongs in the App menu
     /// next to the app update, so the two can be told apart (#167). It is a
     /// developer item there, shown only in developer mode (#214).
+    ///
+    /// Start and Stop Server were a top-level "Services" menu, beside macOS's
+    /// own Services in the app menu (#110). Its Restart was PsyNeuView ▸
+    /// Restart PsyNeuView without the question about unsaved changes, so that
+    /// one item has its place and its key.
+    ///
+    /// Cmd+Ctrl rather than bare Cmd (#123): these once took Cmd+S and Cmd+X,
+    /// so cutting a line of Python stopped the server. Stop has no key at all:
+    /// it is the destructive one, and a stray keystroke should not reach it.
     private func addFixedDevelopmentItems(to menu: NSMenu) {
+        addItem(to: menu, title: "Start Server", action: #selector(startServices), binding: MenuShortcuts.startServices)
+        addItem(to: menu, title: "Stop Server", action: #selector(stopServices))
+        menu.addItem(.separator())
         if !usingBundledPsyNeuView {
-            addItem(to: menu, title: "Switch Branch...", action: #selector(showBranchPicker), binding: MenuShortcuts.switchBranch)
+            addItem(to: menu, title: "Switch Branch…", action: #selector(showBranchPicker), binding: MenuShortcuts.switchBranch)
         }
         addItem(to: menu, title: "View Logs", action: #selector(showLogWindow), binding: MenuShortcuts.viewLogs)
-        menu.addItem(withTitle: "Setup Wizard...", action: #selector(showSetupWizard), keyEquivalent: "")
+        menu.addItem(withTitle: "Setup Wizard…", action: #selector(showSetupWizard), keyEquivalent: "")
     }
 
     /// Fill in what each update item is at, just before the menu is drawn.
@@ -1004,10 +985,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === viewMenu {
-            refreshViewMenu(menu)
-            return
-        }
         if menu === appUpdateItem?.menu {
             refreshUpdateMenuTitles()
             return
@@ -1024,20 +1001,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(header)
 
         let running = appState.backendPort > 0
-        let urlItem = menu.addItem(withTitle: running ? "Open App (localhost:\(appState.backendPort))" : "Open App (not running)",
-                                   action: #selector(openBackendURL), keyEquivalent: "")
-        urlItem.isEnabled = running
-        let docsItem = menu.addItem(withTitle: "Open API Docs (/docs)", action: #selector(openAPIDocs), keyEquivalent: "")
-        docsItem.isEnabled = running
-        let copyItem = menu.addItem(withTitle: "Copy Backend URL", action: #selector(copyBackendURL), keyEquivalent: "")
-        copyItem.isEnabled = running
+        menu.addItem(withTitle: running ? "Open App (localhost:\(appState.backendPort))" : "Open App (not running)",
+                     action: #selector(openBackendURL), keyEquivalent: "")
+        menu.addItem(withTitle: "Open API Docs (/docs)", action: #selector(openAPIDocs), keyEquivalent: "")
+        menu.addItem(withTitle: "Copy Backend URL", action: #selector(copyBackendURL), keyEquivalent: "")
 
         menu.addItem(.separator())
-        let hasRepo = preferences.repoPath != nil
-        let revealItem = menu.addItem(withTitle: "Reveal Repo in Finder", action: #selector(revealRepoInFinder), keyEquivalent: "")
-        revealItem.isEnabled = hasRepo
-        let editItem = menu.addItem(withTitle: "Open Repo in Editor", action: #selector(openRepoInEditor), keyEquivalent: "")
-        editItem.isEnabled = hasRepo
+        menu.addItem(withTitle: "Reveal Repo in Finder", action: #selector(revealRepoInFinder), keyEquivalent: "")
+        menu.addItem(withTitle: "Open Repo in Editor", action: #selector(openRepoInEditor), keyEquivalent: "")
         menu.addItem(withTitle: "Copy Diagnostics", action: #selector(copyDiagnostics), keyEquivalent: "")
 
         menu.addItem(.separator())
@@ -1333,13 +1304,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Grey out "Update PsyNeuView Code…" when there is no checkout to update.
-    /// Re-evaluated whenever the menu opens, so it copes with the repo path being
+    /// Grey out what can't run now: "Update PsyNeuView checkout…" with no
+    /// checkout to update, Stop Server with none running. Re-evaluated whenever the menu opens, so it copes with the repo path being
     /// configured after launch. (#87)
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(checkForUpdates) else { return true }
-        guard let repoPath = preferences.repoPath else { return false }
-        return Updater.tracksUpdatesWithGit(repoPath: repoPath)
+        switch menuItem.action {
+        case #selector(checkForUpdates): return canRun(.pullCheckout)
+        case #selector(startServices): return appState.canStart
+        case #selector(stopServices): return appState.canStop
+        case #selector(restartPsyNeuViewFromMenu): return canRun(.restartPsyNeuView)
+        // The Development menu's items, by the rules the page's own controls
+        // for them go by (#110). Setting isEnabled had no effect: AppKit asks here.
+        case #selector(openBackendURL): return appState.backendPort > 0
+        case #selector(openAPIDocs): return canRun(.openAPIDocs)
+        case #selector(copyBackendURL): return canRun(.copyBackendURL)
+        case #selector(revealRepoInFinder): return canRun(.revealRepo)
+        case #selector(openRepoInEditor): return canRun(.openRepoInEditor)
+        case #selector(showBranchPicker): return canRun(.switchBranch)
+        default: return true
+        }
+    }
+
+    private func canRun(_ action: SettingsBridge.Action) -> Bool {
+        SettingsBridge.refusal(for: action, facts: bridgeActionFacts()) == nil
     }
 
     /// Check for App Updates… (App menu). With PsyNeuView's Connect to GitHub
@@ -1577,7 +1564,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Development ▸ Stop Server. A page with unsaved changes can't save them
+    /// without its server, so that is asked about first (#110).
     @objc func stopServices() {
+        if let name = appWindows.compactMap({ Self.menuState(of: $0)?.unsaved }).first {
+            let alert = NSAlert()
+            alert.messageText = "“\(name)” has unsaved changes"
+            alert.informativeText = "They can't be saved while the server is stopped. Save first, or stop it anyway."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Stop Server")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         processManager.stopAll()
     }
 
@@ -1640,13 +1637,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Native menu items that run the page's commands (PsyNeuView#729)
 
     /// Page commands chosen before any app window could open; run in the next one.
-    private var pageCommandsWhenWindowOpens: Set<SettingsBridge.PageCommand> = []
+    private var pageCommandsWhenWindowOpens: Set<SettingsBridge.PageRequest> = []
 
     /// Send the page a command, as About and Settings are sent: to the open
     /// window, or a new one when the server is up but none is open, or
     /// `native` when there is no page.
-    private func routeToPage(_ command: SettingsBridge.PageCommand, native: () -> Void) {
-        let window = appWindows.first(where: { $0 === NSApp.keyWindow }) ?? appWindows.last
+    private func routeToPage(_ request: SettingsBridge.PageRequest, native: () -> Void) {
+        let window = commandWindow
         let running = appState.backendPort > 0 && appState.backendStatus == .running
         switch SettingsBridge.aboutRoute(serverRunning: running, hasAppWindow: window != nil) {
         case .page:
@@ -1655,9 +1652,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(
                 name: SettingsBridge.pageCommandRequested, object: window,
-                userInfo: ["command": command.rawValue])
+                userInfo: ["command": request.command.rawValue, "which": request.which as Any])
         case .newWindow:
-            pageCommandsWhenWindowOpens.insert(command)
+            pageCommandsWhenWindowOpens.insert(request)
             showAppWindow()
         case .native:
             native()
@@ -1677,23 +1674,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             logCollector.add("Tutorials open in the PsyNeuView window once it has started.", source: .system)
             startingWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+        case .undo:
+            // A text field's own typing: the page's, or one of the app's.
+            NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+        case .redo:
+            NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+        default:
+            // Greyed out without a page to run it, so this is a page that went
+            // away as the item was chosen. Nothing native to do instead.
+            logCollector.add("The PsyNeuView window wasn't ready for that menu item.", source: .system)
         }
+    }
+
+    /// The app window a page command is for: the front one.
+    private var commandWindow: NSWindow? {
+        NSApp.orderedWindows.first { front in appWindows.contains { $0 === front } } ?? appWindows.last
+    }
+
+    /// How a window's page says its menu items look (#110).
+    private static func menuState(of window: NSWindow) -> PageMenuState? {
+        let web = window.contentView.flatMap(findWebView)
+        return (web?.navigationDelegate as? AppWindowView.Coordinator)?.menuState
+    }
+
+    /// What the File, Edit, View and Tutorials items go by (#110).
+    private func pageMenuContext() -> PageMenus.Context {
+        let window = commandWindow
+        let undoManager = NSApp.keyWindow?.firstResponder?.undoManager
+        return PageMenus.Context(
+            state: window.flatMap(Self.menuState),
+            serverRunning: appState.backendPort > 0 && appState.backendStatus == .running,
+            hasWindow: window != nil,
+            sheetOpen: window?.attachedSheet != nil,
+            nativeFocus: NSApp.keyWindow != nil && NSApp.keyWindow !== window,
+            canUndoText: undoManager?.canUndo ?? false,
+            canRedoText: undoManager?.canRedo ?? false)
+    }
+
+    /// A File, Edit, View or Tutorials item that is the page's command.
+    private func choosePageItem(_ request: SettingsBridge.PageRequest) {
+        let c = pageMenuContext()
+        if request.command == .undo || request.command == .redo, c.nativeFocus || c.sheetOpen || !c.hasWindow {
+            nativePageCommand(request.command)
+            return
+        }
+        routeToPage(request) { nativePageCommand(request.command) }
     }
 
     /// PsyNeuView ▸ Restart PsyNeuView: the page asks about unsaved changes first.
     @objc func restartPsyNeuViewFromMenu() {
         logCollector.add("Restart PsyNeuView chosen from the menu.", source: .system)
-        routeToPage(.restartPsyNeuView) { nativePageCommand(.restartPsyNeuView) }
+        routeToPage(.init(command: .restartPsyNeuView)) { nativePageCommand(.restartPsyNeuView) }
     }
 
     /// PsyNeuView ▸ Restart Model Engine: the page's own Restart model engine.
     @objc func restartModelEngineFromMenu() {
-        routeToPage(.restartEngine) { nativePageCommand(.restartEngine) }
+        routeToPage(.init(command: .restartEngine)) { nativePageCommand(.restartEngine) }
     }
 
     /// Help and Tutorials ▸ Tutorials and Walkthroughs: the page's Tutorials menu.
     @objc func showTutorials() {
-        routeToPage(.openTutorials) { nativePageCommand(.openTutorials) }
+        routeToPage(.init(command: .openTutorials)) { nativePageCommand(.openTutorials) }
     }
 
     /// The native About window (#57): the fallback when there is no page.

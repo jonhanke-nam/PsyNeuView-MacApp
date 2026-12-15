@@ -578,16 +578,35 @@ final class SettingsBridgeTests: XCTestCase {
 
     /// The event names the page listens for (utils/macMenuCommands.ts).
     func testPageCommandsUseThePagesEventNames() {
-        XCTAssertEqual(SettingsBridge.PageCommand.allCases.map(\.rawValue),
+        let names = SettingsBridge.PageCommand.allCases.map(\.rawValue)
+        XCTAssertEqual(Array(names.prefix(3)),
                        ["pnv:restart-psyneuview", "pnv:restart-engine", "pnv:open-tutorials"])
+        // The File, Edit, View and Tutorials menus' (#110).
+        XCTAssertTrue(names.dropFirst(3).allSatisfy { $0.hasPrefix("pnv:menu-") }, "\(names)")
     }
 
     func testAPageCommandSetsItsFlagSendsItsEventAndAsksWhetherThePageTookIt() {
-        let script = SettingsBridge.pageCommandScript(.restartEngine)
+        let script = SettingsBridge.pageCommandScript(.init(command: .restartEngine))
         XCTAssertTrue(script.hasPrefix(
             "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\"pnv:restart-engine\"] = true;"))
         XCTAssertTrue(script.contains("new CustomEvent(\"pnv:restart-engine\""))
-        XCTAssertTrue(script.hasSuffix("!!(window.__pnvMenuHandles || {})[\"pnv:restart-engine\"];"))
+        XCTAssertTrue(script.hasSuffix(
+            "!!(window.__pnvMenuHandles || {})[\"pnv:restart-engine\"]"
+                + " && !(window.__pnvMenuDeclined || {})[\"pnv:restart-engine\"];"))
+    }
+
+    /// How the page's menu items look now (#110): kept for the window that said it.
+    func testMenuStateIsTakenAndAMalformedOneIsRefused() throws {
+        let host = FakeHost()
+        let taken = SettingsBridge.handle(
+            ["op": "menuState", "state": ["items": ["pnv:menu-save": ["enabled": true]], "unsaved": "a.py"]] as [String: Any],
+            host: host)
+        XCTAssertEqual(taken.menuState?.items[.save]?.enabled, true)
+        XCTAssertEqual(taken.menuState?.unsaved, "a.py")
+        XCTAssertEqual(try taken.reply.get()["ok"] as? Bool, true)
+        let refused = SettingsBridge.handle(["op": "menuState"], host: host)
+        XCTAssertNil(refused.menuState)
+        XCTAssertThrowsError(try refused.reply.get())
     }
 
     /// Page commands route like About: the page when the server is up, a new

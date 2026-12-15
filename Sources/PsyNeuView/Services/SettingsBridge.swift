@@ -129,7 +129,7 @@ protocol SettingsBridgeHost: AnyObject {
 ///          Rejects with the reason when it can't run now, or when a
 ///          developer action is asked for outside developer mode.)
 ///         Action: "checkNow"           App menu ▸ Check for App Updates…
-///                 "restartPsyNeuView"  Services ▸ Restart (the page reloads
+///                 "restartPsyNeuView"  PsyNeuView ▸ Restart PsyNeuView (the page reloads
 ///                                      with the new server; save first)
 ///                 "openLogs"           Development ▸ View Logs
 ///                 "startReport"        Help ▸ Report a Problem…
@@ -147,6 +147,13 @@ protocol SettingsBridgeHost: AnyObject {
 ///         (the native About's text, for Copy versions; details: testBuild
 ///          (bundle id) | null, buildCommit | null, otherPsyNeuLinkSources,
 ///          runningFrom | null, dataFolder | null, settingsDomain; #121)
+///     { op: "menuState", state }     -> { ok: true }
+///         (how the page's menu items look now, for the native File, Edit,
+///          View and Tutorials menus; sent whenever it changes; #110.
+///          state: { items: { <event>: { enabled, checked?, title?, keys? } },
+///                   recent: [{ which, title, detail? }],
+///                   tutorials: [{ title, entries: [{ which, title, checked }] }],
+///                   textField, unsaved: string | null }; see PageMenuState)
 ///     { op: "startupTimesSummary" }  -> { summary: string | null }
 ///         ("Startup: usually 6.1 s on this Mac"; null before any start
 ///          finished; #118, #121)
@@ -189,8 +196,10 @@ protocol SettingsBridgeHost: AnyObject {
 ///   PsyNeuView ▸ About PsyNeuView, whenever the server is up (#121; the
 ///   page sets `window.__pnvHandlesOpenAbout` so an older page falls back to
 ///   the native About); `pnv:restart-psyneuview`, `pnv:restart-engine` and
-///   `pnv:open-tutorials` for the native menus' items that run the page's
-///   commands (PageCommand; flags `__pnvMenuRequests` / `__pnvMenuHandles`);
+///   `pnv:open-tutorials`, and `pnv:menu-…` for the File, Edit, View and
+///   Tutorials menus (#110), for the native items that run the page's commands
+///   (PageCommand; flags `__pnvMenuRequests` / `__pnvMenuHandles` /
+///   `__pnvMenuDeclined`);
 ///   `pnv:app-update-ready`
 ///   (detail: { version }) when an update has downloaded and installs on
 ///   quit (#79).
@@ -239,33 +248,14 @@ enum SettingsBridge {
     /// it): the native About window opens instead.
     static let aboutUnhandled = Notification.Name("PsyNeuView.webAboutUnhandled")
 
-    /// Native menu items that run the page's own commands (PsyNeuView#729):
-    /// the PsyNeuView menu's Restart PsyNeuView (the page asks about unsaved
-    /// changes first, then calls `restartPsyNeuView`) and Restart Model
-    /// Engine, and Tutorials and Walkthroughs in the Help and Tutorials menus.
-    /// Each is a window event the page listens for (its
-    /// `utils/macMenuCommands.ts`), delivered like ⌘,.
-    enum PageCommand: String, CaseIterable, Sendable {
-        case restartPsyNeuView = "pnv:restart-psyneuview"
-        case restartEngine = "pnv:restart-engine"
-        case openTutorials = "pnv:open-tutorials"
-    }
-
-    /// Posted by a menu item for a page command; the object is the window,
-    /// userInfo["command"] the PageCommand's raw value.
+    /// Posted by a menu item for a page command (PageCommand, in
+    /// PageMenus.swift); the object is the window, userInfo["command"] the
+    /// PageCommand's raw value and userInfo["which"] which one of a list.
     static let pageCommandRequested = Notification.Name("PsyNeuView.pageCommand")
     /// Posted when a loaded page didn't take a page command (a PsyNeuView from
-    /// before it); userInfo["command"]. The app does the native thing instead.
+    /// before it, or Undo in a text field); userInfo["command"]. The app does
+    /// the native thing instead.
     static let pageCommandUnhandled = Notification.Name("PsyNeuView.pageCommandUnhandled")
-
-    /// Sets the request flag, sends the event, and evaluates to whether the
-    /// page handles it (`__pnvMenuHandles`), so an older page is noticed.
-    static func pageCommandScript(_ command: PageCommand) -> String {
-        let name = quoted(command.rawValue)
-        return "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\(name)] = true; "
-            + eventScript(command.rawValue)
-            + " !!(window.__pnvMenuHandles || {})[\(name)];"
-    }
 
     /// Where About PsyNeuView, or a page command, goes.
     enum AboutRoute: Equatable {
@@ -399,6 +389,8 @@ enum SettingsBridge {
         var switchTo: InstallSwitch.Decision? = nil
         /// An action to run once the reply is on its way (#121).
         var perform: Action? = nil
+        /// How this window's page says its menu items look now (#110).
+        var menuState: PageMenuState? = nil
     }
 
     @MainActor
@@ -489,6 +481,12 @@ enum SettingsBridge {
         case "dismissJustUpdated":
             host.dismissJustUpdated()
             return Outcome(reply: .success(snapshot(host)))
+
+        case "menuState":
+            guard let state = PageMenuState(body["state"]) else {
+                return fail("pnvSettings: 'menuState' needs a 'state' with 'items'")
+            }
+            return Outcome(reply: .success(["ok": true]), menuState: state)
 
         case "versionReport":
             let lines = host.versionReportLines()
