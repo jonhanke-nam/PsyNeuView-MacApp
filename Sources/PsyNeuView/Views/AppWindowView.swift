@@ -34,6 +34,12 @@ struct AppWindowView: NSViewRepresentable {
     var pageSecret: String? = PageSecret.current
 
     func makeNSView(context: Context) -> WKWebView {
+        makeWebView(context.coordinator)
+    }
+
+    /// The app's web view, as every window gets it. Apart from `makeNSView`
+    /// so a test can make the same one without a window (#135).
+    func makeWebView(_ coordinator: Coordinator) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
 
@@ -48,18 +54,18 @@ struct AppWindowView: NSViewRepresentable {
         // prompts on plain web. postMessage returns a Promise that resolves
         // with the reply object; see FileBridge for the contract.
         config.userContentController.addScriptMessageHandler(
-            context.coordinator, contentWorld: .page, name: FileBridge.handlerName)
+            coordinator, contentWorld: .page, name: FileBridge.handlerName)
         // Settings bridge (#200): the Mac app section of PsyNeuView's Settings
         // reads and writes the app's own settings through this. Same reply
         // pattern as pnvFile; see SettingsBridge for the contract.
         if settingsHost != nil {
             config.userContentController.addScriptMessageHandler(
-                context.coordinator, contentWorld: .page, name: SettingsBridge.handlerName)
+                coordinator, contentWorld: .page, name: SettingsBridge.handlerName)
         }
         // Press-to-talk dictation (PsyNeuView#617): on-device speech to text,
         // streamed back as window events. See SpeechBridge for the contract.
         config.userContentController.addScriptMessageHandler(
-            context.coordinator, contentWorld: .page, name: SpeechBridge.handlerName)
+            coordinator, contentWorld: .page, name: SpeechBridge.handlerName)
         // Page preferences (#218): before the page's own scripts run, seed
         // its localStorage with what the app kept (keys the page hasn't set
         // on this origin only), and have every later change to a PsyNeuView
@@ -72,23 +78,23 @@ struct AppWindowView: NSViewRepresentable {
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: true))
             config.userContentController.add(
-                context.coordinator, contentWorld: .page, name: PagePreferences.handlerName)
+                coordinator, contentWorld: .page, name: PagePreferences.handlerName)
         }
 
         // The assistant's page secret (PsyNeuView#381): at document start,
         // main frame only, and only on the backend's own origin. Never sent
         // over HTTP; see PageSecret.
-        context.coordinator.injectPageSecret(pageSecret, for: url, into: config.userContentController)
+        coordinator.injectPageSecret(pageSecret, for: url, into: config.userContentController)
 
         // Another window for the page; see WindowBridge. No reply.
         if openWindow != nil {
             config.userContentController.add(
-                context.coordinator, contentWorld: .page, name: WindowBridge.handlerName)
+                coordinator, contentWorld: .page, name: WindowBridge.handlerName)
         }
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = coordinator
+        webView.uiDelegate = coordinator
         webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) PsyNeuView/1.0"
 
         // Allow the web view to be inspected via Safari dev tools
@@ -102,12 +108,12 @@ struct AppWindowView: NSViewRepresentable {
         // take the pinch gesture for itself, and the graph canvas already uses
         // pinch to zoom the graph.
         webView.pageZoom = WindowZoom.stored()
-        context.coordinator.observeZoom(of: webView)
-        context.coordinator.observeSettings(of: webView, openOnLoad: openSettingsOnLoad)
-        context.coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
-        context.coordinator.observeAbout(openOnLoad: openAboutOnLoad)
-        context.coordinator.observePageCommands(pending: pageCommandsOnLoad)
-        context.coordinator.observeUpdateCheck()
+        coordinator.observeZoom(of: webView)
+        coordinator.observeSettings(of: webView, openOnLoad: openSettingsOnLoad)
+        coordinator.observeShortcuts(openOnLoad: openShortcutsOnLoad)
+        coordinator.observeAbout(openOnLoad: openAboutOnLoad)
+        coordinator.observePageCommands(pending: pageCommandsOnLoad)
+        coordinator.observeUpdateCheck()
 
         webView.load(URLRequest(url: url))
         return webView
