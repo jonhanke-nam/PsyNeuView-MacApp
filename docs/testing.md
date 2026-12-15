@@ -37,6 +37,7 @@ requests.
 | Case | From → to |
 |---|---|
 | earlier-version | the previous public release, and the previous candidate, to this build |
+| diary-export | not an update: starts a diary from the Mac's File menu, exports it, and presses Save in the real save panel (#135); the session must go on recording through the updates after it |
 | one-click | this build to the next number: one click during the download, nothing else |
 | one-click-off | the same with automatic install off: Install and restart, once |
 | newer-while-waiting | one version has downloaded when a newer comes out; one restart reaches the newer (#120) |

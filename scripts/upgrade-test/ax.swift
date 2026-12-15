@@ -5,6 +5,8 @@
 //   ax trusted                 1 if macOS lets this tool do that
 //   ax text <bundle id>        every text and button in the app's windows
 //   ax press <bundle id> <re>  press the first button whose name matches
+//   ax panel <bundle id> <re>  the same, only in a panel over a window: a save
+//                              panel, or an alert
 //   ax menu <bundle id> <re>   choose the first menu bar item that matches
 import AppKit
 import ApplicationServices
@@ -65,9 +67,17 @@ case "text":
         }
         return false
     }
-case "press":
+case "press", "panel":
+    var roots = windows
+    if args[1] == "panel" {
+        roots = []
+        walk(windows) { e, role in
+            if role == kAXSheetRole as String { roots.append(e) }
+            return false
+        }
+    }
     var found: AXUIElement?
-    walk(windows) { e, role in
+    walk(roots) { e, role in
         guard role == kAXButtonRole as String, matches(name(e)) else { return false }
         found = e
         return true

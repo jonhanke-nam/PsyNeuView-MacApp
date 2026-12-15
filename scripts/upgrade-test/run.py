@@ -237,9 +237,9 @@ def update_words():
     return [l for l in screen().splitlines() if keep.search(l)]
 
 
-def press(pattern, seconds=30):
+def press(pattern, seconds=30, where="press"):
     def attempt():
-        r = ax("press", BUNDLE, pattern)
+        r = ax(where, BUNDLE, pattern)
         return r.stdout.strip() if r.returncode == 0 else None
     said = wait(f"a button matching “{pattern}”", attempt, seconds)
     say(said)
@@ -340,6 +340,9 @@ def install_and_set_up(app, candidates):
     say("Saved a model and changed settings")
 
 
+recording = None
+
+
 def require_intact():
     if open(MODEL).read() != MODEL_TEXT:
         raise Failed("the saved model changed")
@@ -348,6 +351,8 @@ def require_intact():
     kept = api("/api/settings/autosave")
     if {k: kept.get(k) for k in AUTOSAVE} != AUTOSAVE:
         raise Failed(f"a PsyNeuView setting was lost: {kept}")
+    if recording and (api("/api/diary")["active"] or {}).get("id") != recording:
+        raise Failed("the diary isn't recording the same session any more")
     say("The saved model and the settings are exactly as they were")
 
 
@@ -579,6 +584,40 @@ def newer_while_waiting(feed, offer):
     return newer
 
 
+def diary_export(feed, offer):
+    """Not an update: start a diary from the Mac's File menu, export it, and
+    press Save in the real save panel (#135). The session goes on recording
+    through the updates after it."""
+    global recording
+    if not pid():
+        open_app()
+    wait("the page", page_is_up, 300, 1)
+    before = pid()
+
+    def menu(pattern):
+        wait(f"the menu item “{pattern}”", lambda: ax("menu", BUNDLE, pattern).returncode == 0, 30)
+        say(f"chose: {pattern}")
+
+    menu("^Start Diary Session…$")
+    press("^Start recording$")
+    recording = wait("the diary to record", lambda: (api("/api/diary")["active"] or {}).get("id"), 30)
+    menu("^Diary…$")
+    press("^Export to Markdown$")
+    press("^Save$", 60, where="panel")
+    says(r"Saved diary-\S+\.md in ~", 60)
+    shot("diary-export-saved")
+    found = [os.path.join(d, n) for d in (f"{HOME}/Documents", f"{HOME}/Desktop", f"{HOME}/Downloads", HOME)
+             if os.path.isdir(d) for n in os.listdir(d) if re.fullmatch(r"diary-.*\.md", n)]
+    if len(found) != 1 or not open(found[0]).read().startswith("# "):
+        raise Failed(f"the exported diary isn't where it was saved: {found}")
+    if pid() != before or not page_is_up():
+        raise Failed("the page or the app went away when the file was saved")
+    if (api("/api/diary")["active"] or {}).get("id") != recording:
+        raise Failed("the diary stopped recording when it was exported")
+    press("^Close$")
+    return {"version": running_version()}
+
+
 def older_page(feed, offer):
     """This app with a page from before #130, which shows none of it: the app
     says it in short alerts of its own."""
@@ -618,7 +657,7 @@ def remembers_clicks():
 CASES = {
     "one-click": one_click, "one-click-off": one_click_off, "earlier-version": earlier_version,
     "slow-then-stuck": slow_then_stuck, "interrupted": interrupted,
-    "older-page": older_page, "quit-during-download": quit_during_download, "newer-while-waiting": newer_while_waiting,
+    "older-page": older_page, "diary-export": diary_export, "quit-during-download": quit_during_download, "newer-while-waiting": newer_while_waiting,
 }
 
 

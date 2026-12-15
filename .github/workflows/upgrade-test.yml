@@ -37,9 +37,12 @@ permissions:
   contents: read
 
 env:
-  # The page that goes with this app isn't in a PsyNeuView release yet
-  # (PsyNeuView#762). Remove once psyneuview-pin.conf points at one that has it.
-  PAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.page_ref || 'feature/update-progress-macapp-130' }}
+  # The page that goes with this app isn't in a PsyNeuView release yet: it is
+  # PsyNeuView's batch for this version. Used only while psyneuview-pin.conf
+  # still names the release before it (PAGE_REF_UNTIL), so the pull request
+  # that moves the pin tests the pinned one. Remove both after that.
+  PAGE_REF_UNTIL: v0.6.28
+  PAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.page_ref || 'release/batch21' }}
 
 jobs:
   build:
@@ -70,6 +73,11 @@ jobs:
         if: inputs.artifact == '' && env.PAGE_REF != ''
         run: |
           set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && ! grep -qx "PSYNEUVIEW_REF=\"${PAGE_REF_UNTIL}\"" scripts/psyneuview-pin.conf; then
+            echo "The pin has moved on from ${PAGE_REF_UNTIL}: bundling what it names"
+            grep '^PSYNEUVIEW_' scripts/psyneuview-pin.conf
+            exit 0
+          fi
           sed -i '' -e "s|^PSYNEUVIEW_REF=.*|PSYNEUVIEW_REF=\"${PAGE_REF}\"|" \
                     -e "s|^PSYNEUVIEW_VERSION=.*|PSYNEUVIEW_VERSION=\"99.0.0-upgrade-test\"|" scripts/psyneuview-pin.conf
           grep '^PSYNEUVIEW_' scripts/psyneuview-pin.conf
@@ -106,9 +114,9 @@ jobs:
           - name: from the previous candidate
             from: candidate
             cases: earlier-version
-          - name: one click, automatic install on and off, and a newer version while one waits
+          - name: export a diary, then one click, automatic install on and off, and a newer version while one waits
             from: self
-            cases: one-click,one-click-off,newer-while-waiting
+            cases: diary-export,one-click,one-click-off,newer-while-waiting
           - name: slow, stuck, interrupted, and quit during a download
             from: self
             cases: slow-then-stuck,interrupted,quit-during-download
