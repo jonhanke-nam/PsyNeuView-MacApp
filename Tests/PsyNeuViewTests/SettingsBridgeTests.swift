@@ -44,6 +44,13 @@ final class SettingsBridgeTests: XCTestCase {
             AppUpdateWatch.bridgeValue(running: "0.5.22", found: found)
         }
         func installAppUpdate() { installRequests += 1 }
+        // Downloads (#130)
+        var progress = UpdateFlow.Progress()
+        var cancelled = 0, retried = 0, dismissed = 0
+        func updateProgress() -> [String: Any] { progress.bridgeValue }
+        func cancelUpdateRestart() { cancelled += 1 }
+        func retryUpdate() { retried += 1 }
+        func dismissUpdateFailure() { dismissed += 1 }
         var pnlRecord = "github:devel"
         var pnlSyncRequests = 0
         func syncPsyNeuLinkSource() { pnlSyncRequests += 1; pnlRecord = "local:/checkout" }
@@ -574,12 +581,30 @@ final class SettingsBridgeTests: XCTestCase {
         XCTAssertTrue(script.hasSuffix("!!window.__pnvHandlesOpenAbout;"))
     }
 
+    // MARK: Downloading an update (#130)
+
+    func testTheSnapshotSaysWhereTheDownloadIsAndTheOpsReachTheApp() throws {
+        let host = FakeHost()
+        host.progress.state = .downloading
+        host.progress.percent = 40
+        let snapshot = try XCTUnwrap(reply(SettingsBridge.handle(["op": "get"], host: host)))
+        let progress = try XCTUnwrap(snapshot["updateProgress"] as? [String: Any])
+        XCTAssertEqual(progress["state"] as? String, "downloading")
+        XCTAssertEqual(progress["percent"] as? Int, 40)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(progress))
+        for op in ["cancelUpdateRestart", "retryUpdate", "dismissUpdateFailure"] {
+            XCTAssertNotNil(reply(SettingsBridge.handle(["op": op], host: host)), op)
+        }
+        XCTAssertEqual([host.cancelled, host.retried, host.dismissed], [1, 1, 1])
+    }
+
     // MARK: The native menus' page commands (PsyNeuView#729)
 
     /// The event names the page listens for (utils/macMenuCommands.ts).
     func testPageCommandsUseThePagesEventNames() {
         XCTAssertEqual(SettingsBridge.PageCommand.allCases.map(\.rawValue),
-                       ["pnv:restart-psyneuview", "pnv:restart-engine", "pnv:open-tutorials"])
+                       ["pnv:restart-psyneuview", "pnv:restart-engine", "pnv:open-tutorials",
+                        "pnv:restart-to-update"])
     }
 
     func testAPageCommandSetsItsFlagSendsItsEventAndAsksWhetherThePageTookIt() {

@@ -309,6 +309,34 @@ final class StagedUpdateTests: XCTestCase {
         XCTAssertTrue(world.checks.isEmpty)
     }
 
+    /// A session that only found the update already waiting (the app was
+    /// reopened) isn't ended by removing the installer: the app ends it (#130).
+    func testReplacingAResumedUpdateEndsItsSession() {
+        let world = World()
+        let (c, _) = make(world)
+        var released = 0
+        c.didStage(found("0.6.21-rc2"), install: {}, release: { released += 1 })
+        c.checkWhileStaged(reason: "hourly check")
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertEqual(released, 0)
+        world.withdrawRequests[0].done(true, "")
+        XCTAssertEqual(released, 1)
+    }
+
+    /// When the older update can't be removed, the app hears that it is still
+    /// ready, so a restart asked for meanwhile goes ahead (#130).
+    func testAFailedRemovalSaysTheUpdateIsStillReady() {
+        let world = World()
+        let (c, page) = make(world)
+        c.didStage(found("0.6.21-rc2")) {}
+        c.checkWhileStaged(reason: "hourly check")
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        page.ready = false
+        world.withdrawRequests[0].done(false, "why")
+        XCTAssertTrue(page.ready)
+        XCTAssertTrue(c.hasStaged)
+    }
+
     /// If the removal fails, a Restart chosen meanwhile installs as asked.
     func testARestartChosenDuringAFailedWithdrawStillInstalls() {
         let world = World()
