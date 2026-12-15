@@ -317,11 +317,13 @@ def install_and_set_up(app, candidates):
     options = ["--env", "PSYNEUVIEW_NONINTERACTIVE=1", "--env", f"PSYNEUVIEW_BOOT_REPORT={report}"]
     if os.environ.get("PSYNEUVIEW_PNL_REF"):
         options += ["--env", f"PSYNEUVIEW_PNL_REF={os.environ['PSYNEUVIEW_PNL_REF']}"]
+    check_signature(f"of {version}, as installed")
     open_app(*options)
     wait("the first launch to finish", lambda: os.path.exists(report) and os.path.getsize(report) > 0, 1200, 3)
     if not json.load(open(report)).get("healthy"):
         raise Failed("the first launch didn't come up healthy")
     say(f"PsyNeuView {version} is set up and running")
+    check_signature(f"of {version}, after its first launch")
     # Its one-time offer of a tour covers the page, the update notice included.
     wait("the page", page_is_up, 120)
     try:
@@ -357,22 +359,28 @@ def require_running(version, old_pid):
     wait("its server", lambda: healthy(), 120, 2)
     if default("lastRunAppVersion") != version:
         raise Failed(f"the app that ran says it is {default('lastRunAppVersion')}")
-    require_whole_app()
+    check_signature(f"of {version}, updated and running")
     shot(f"upgraded-to-{version}")
 
 
-def require_whole_app():
-    """Nothing of the installed app is missing or changed. Python's compiled
-    files are written into the bundled runtime as it runs, so they are counted
-    and said, not failed."""
-    r = subprocess.run(["codesign", "--verify", "--strict", "--verbose=4", APP], capture_output=True, text=True)
+signature_problems = []
+
+
+def check_signature(when):
+    """The installed app still matches its signature: nothing in it is missing,
+    added or changed. Noted, so the other checks still run; the job fails at
+    the end."""
+    r = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=4", APP], capture_output=True, text=True)
     if r.returncode == 0:
+        say(f"Signature {when}: valid")
         return
-    differences = re.findall(r"^file (added|modified|missing): (.*)$", r.stderr, re.M)
-    real = [d for d in differences if not (d[0] == "added" and d[1].endswith(".pyc"))]
-    if real or not differences:
-        raise Failed(f"the installed app isn't whole: {real[:5] or r.stderr[-400:]}")
-    say(f"The app is whole, apart from {len(differences)} compiled Python files written while it ran")
+    changed = re.findall(r"^file (added|modified|missing): (.*)$", r.stderr, re.M)
+    say(f"Signature {when}: BROKEN, {len(changed)} files differ")
+    with open(os.path.join(OUT, "signature.log"), "a") as f:
+        f.write(f"--- {when}\n{r.stderr}\n")
+    for kind, path in changed[:3]:
+        say(f"  {kind}: {path}")
+    signature_problems.append(f"{when}: {len(changed)} files differ" if changed else f"{when}: {r.stderr.strip()[-200:]}")
 
 
 def healthy():
@@ -626,6 +634,8 @@ def main():
             say(f"PASSED {case}: {version} → {reached}")
             summary(f"- Passed: **{case}**, {version} → {reached}")
             version = reached
+        if signature_problems:
+            raise Failed("the installed app no longer matches its signature: " + "; ".join(signature_problems))
     except (Failed, OSError, subprocess.SubprocessError) as e:
         say(f"FAILED: {e}")
         say("On screen:\n" + screen())
