@@ -378,8 +378,10 @@ def check_signature(when, required=True):
     if r.returncode == 0:
         say(f"Signature {when}: valid")
         return
-    changed = re.findall(r"^file (added|modified|missing): (.*)$", r.stderr, re.M)
-    say(f"Signature {when}: BROKEN, {len(changed)} files differ")
+    # With --deep, macOS 15 says only that something differs; without, which.
+    which = subprocess.run(["codesign", "--verify", "--strict", "--verbose=4", APP], capture_output=True, text=True).stderr
+    changed = re.findall(r"file (added|modified|missing): (.*)", r.stderr + which)
+    say(f"Signature {when}: BROKEN, {len(changed) or 'some'} files differ")
     with open(os.path.join(OUT, "signature.log"), "a") as f:
         f.write(f"--- {when}\n{r.stderr}\n")
     for kind, path in changed[:3]:
