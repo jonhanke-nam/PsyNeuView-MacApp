@@ -8,8 +8,13 @@ name: Release
 #
 # Every gate runs before anything is signed or published (#174): the app's own
 # tests, a check that the bundled PsyNeuView passed its full suites, a real
-# install from the bundle, and launching the signed app. A release reaches users
-# who can't work around a broken build, so none of these is optional.
+# install from the bundle, launching the signed app, and upgrading the versions
+# people have now to it (#130). A release reaches users who can't work around a
+# broken build, so none of these is optional.
+#
+# Three jobs, so nothing is published until the upgrades have passed: `release`
+# builds and checks the DMG, `upgrade` installs the published versions on clean
+# Macs and updates them to it, and `publish` puts it out.
 #
 # Run it by hand (Actions > Release > Run workflow) for a dry run: the same
 # gates on the current branch, with an unsigned app, and nothing published.
@@ -32,7 +37,12 @@ jobs:
     # Room for a few network retries (#96) on top of the usual ~15 minutes.
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      dmg: ${{ steps.version.outputs.dmg }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
 
     steps:
       - name: Checkout
@@ -346,8 +356,77 @@ jobs:
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
         run: ./scripts/notarize-dmg.sh
 
-      - name: Sign and publish Sparkle appcast
+      # The signature installed apps check, for the upgrade test below. The
+      # publish job signs the same file again and gets the same signature.
+      - name: Sign the DMG for the upgrade test
         if: github.event_name == 'push'
+        env:
+          SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
+          DMG: ${{ steps.version.outputs.dmg }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SPARKLE_EDDSA_PRIVATE_KEY}" ]; then
+            echo "::error::SPARKLE_EDDSA_PRIVATE_KEY is not set, so no installed app could be upgraded to this release (#130)."
+            exit 1
+          fi
+          KEY_FILE="$RUNNER_TEMP/sparkle_eddsa.key"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          (umask 077; printf '%s' "$SPARKLE_EDDSA_PRIVATE_KEY" > "$KEY_FILE")
+          .build/artifacts/sparkle/Sparkle/bin/sign_update -f "$KEY_FILE" "$DMG" \
+            | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p' > signature.txt
+          [ -s signature.txt ] || { echo "::error::no signature"; exit 1; }
+
+      - name: Package the app for the upgrade test (dry run)
+        if: github.event_name != 'push'
+        run: ./scripts/create-dmg.sh
+
+      - name: Hand the DMG on
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dmg
+          path: |
+            ${{ steps.version.outputs.dmg }}
+            signature.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  # The versions people have now, really installed and really updated (#130).
+  upgrade:
+    needs: release
+    uses: ./.github/workflows/upgrade-test.yml
+    permissions:
+      contents: read
+    with:
+      artifact: release-dmg
+      keys: ${{ github.event_name == 'push' && 'real' || 'test' }}
+
+  publish:
+    needs: [release, upgrade]
+    if: github.event_name == 'push'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # The notes come from the annotated tag, which checkout doesn't fetch.
+      - name: Fetch the annotated tag
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          [ "$(git cat-file -t "${GITHUB_REF_NAME}")" = tag ]
+
+      - name: The DMG that passed
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dmg
+
+      - name: Sign and publish Sparkle appcast
         env:
           SPARKLE_EDDSA_PRIVATE_KEY: ${{ secrets.SPARKLE_EDDSA_PRIVATE_KEY }}
           RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
@@ -375,13 +454,12 @@ jobs:
           rm -f "$KEY_FILE"
 
       - name: Create GitHub Release with DMG
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
-          DMG: ${{ steps.version.outputs.dmg }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
+          DMG: ${{ needs.release.outputs.dmg }}
+          PRERELEASE: ${{ needs.release.outputs.prerelease }}
         run: |
           set -euo pipefail
           # A release candidate is a pre-release, so it is never "latest".
@@ -404,11 +482,10 @@ jobs:
           fi
 
       - name: Regenerate the public changelog
-        if: github.event_name == 'push'
         env:
           RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           set -uo pipefail
           # The releases page is the record; this mirrors it into one file you

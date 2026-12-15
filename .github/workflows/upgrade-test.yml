@@ -1,0 +1,162 @@
+name: Upgrade test
+
+# Upgrades a real installed PsyNeuView on clean Mac runners (#130): installs an
+# earlier version, offers it this build through a test feed, presses the
+# buttons, and requires the new version to open by itself with the saved model
+# and the settings intact. What it proves and what it doesn't is in
+# docs/testing.md; how it works is at the top of scripts/upgrade-test/run.py.
+#
+# On a pull request it builds the app and gives the copies a signing key made
+# for the run: no secrets. The release workflow calls it with the signed,
+# notarized DMG and its real signature, and publishes only if it passes.
+on:
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "Resources/**"
+      - "Package.*"
+      - "scripts/**"
+      - ".github/workflows/upgrade-test.yml"
+  workflow_dispatch:
+    inputs:
+      page_ref:
+        description: "PsyNeuView branch or tag to bundle (empty: the pinned one)"
+        default: ""
+  workflow_call:
+    inputs:
+      artifact:
+        description: "The artifact holding the release's DMG and, when signed, signature.txt"
+        type: string
+        required: true
+      keys:
+        description: "real: the published apps and the real signature, untouched. test: a key made for the run"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # The page that goes with this app isn't in a PsyNeuView release yet
+  # (PsyNeuView#762). Remove once psyneuview-pin.conf points at one that has it.
+  PAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.page_ref || 'feature/update-progress-macapp-130' }}
+
+jobs:
+  build:
+    name: the build to test
+    runs-on: macos-15
+    timeout-minutes: 40
+    outputs:
+      public: ${{ steps.versions.outputs.public }}
+      candidate: ${{ steps.versions.outputs.candidate }}
+      next: ${{ steps.versions.outputs.next }}
+    steps:
+      - uses: actions/checkout@v4
+      # What is out now: the newest public release and the newest candidate,
+      # and the number after them for a pull request's build.
+      - name: The versions people have
+        id: versions
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://jonhanke-nam.github.io/PsyNeuView-releases/appcast.xml?t=$(date +%s)" -o "$RUNNER_TEMP/appcast.xml"
+          python3 -I scripts/upgrade-test/published.py "$RUNNER_TEMP/appcast.xml" | tee -a "$GITHUB_OUTPUT"
+      - name: The release's own DMG
+        if: inputs.artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: build-to-test
+      - name: Bundle the page that goes with this app
+        if: inputs.artifact == '' && env.PAGE_REF != ''
+        run: |
+          set -euo pipefail
+          sed -i '' -e "s|^PSYNEUVIEW_REF=.*|PSYNEUVIEW_REF=\"${PAGE_REF}\"|" \
+                    -e "s|^PSYNEUVIEW_VERSION=.*|PSYNEUVIEW_VERSION=\"99.0.0-upgrade-test\"|" scripts/psyneuview-pin.conf
+          grep '^PSYNEUVIEW_' scripts/psyneuview-pin.conf
+      - name: Build the app
+        if: inputs.artifact == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./scripts/retry-on-network.sh -- make python-runtime
+          ./scripts/retry-on-network.sh -- make psyneuview-bundle
+          ./scripts/retry-on-network.sh -- make uv-runtime
+          make app
+          ./scripts/create-dmg.sh
+          mkdir build-to-test && mv PsyNeuView-*.dmg build-to-test/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-to-test
+          path: build-to-test
+          retention-days: 3
+
+  upgrade:
+    needs: build
+    name: ${{ matrix.name }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: from the previous public release
+            from: public
+            cases: earlier-version
+          - name: from the previous candidate
+            from: candidate
+            cases: earlier-version
+          - name: one click, automatic install on and off, and a newer version while one waits
+            from: self
+            cases: one-click,one-click-off,newer-while-waiting
+          - name: slow, stuck, interrupted, and quit during a download
+            from: self
+            cases: slow-then-stuck,interrupted,quit-during-download
+          - name: this app with an older page
+            from: older-page
+            cases: older-page
+    env:
+      KEYS: ${{ inputs.keys || 'test' }}
+      FROM: ${{ matrix.from }}
+      CASES: ${{ matrix.cases }}
+      PUBLIC: ${{ needs.build.outputs.public }}
+      CANDIDATE: ${{ needs.build.outputs.candidate }}
+      NEXT: ${{ needs.build.outputs.next }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-to-test
+          path: build-to-test
+      - name: Let git store branch names that differ only in case
+        run: git config --global init.defaultRefFormat reftable
+      - name: Upgrade the installed app
+        run: |
+          set -euo pipefail
+          NEW="$(ls build-to-test/*.dmg)"
+          case "$FROM" in
+            public) OLD="$PUBLIC" ;;
+            candidate) OLD="$CANDIDATE" ;;
+            # This build upgrades itself to the same build under later numbers.
+            # Always the run's own key: the real one must never sign a version
+            # that isn't being released.
+            self | older-page) OLD="$NEW"; KEYS=test ;;
+          esac
+          if [ "$KEYS" = real ]; then
+            python3 scripts/upgrade-test/run.py --old "$OLD" --new "$NEW" --cases "$CASES" \
+              --keys real --signature "$(cat build-to-test/signature.txt)"
+          elif [ "$FROM" = older-page ]; then
+            python3 scripts/upgrade-test/run.py --old "$OLD" --old-version "$NEXT" --new "$NEW" --cases "$CASES" \
+              --page-from "https://github.com/jonhanke-nam/PsyNeuView-releases/releases/download/v0.6.21/PsyNeuView-0.6.21.dmg"
+          elif [ "$FROM" = self ]; then
+            python3 scripts/upgrade-test/run.py --old "$OLD" --old-version "$NEXT" --new "$NEW" --cases "$CASES"
+          else
+            python3 scripts/upgrade-test/run.py --old "$OLD" --new "$NEW" --new-version "$NEXT" --cases "$CASES"
+          fi
+      - name: Keep what was on screen, the logs and the feed's requests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evidence ${{ strategy.job-index }} ${{ matrix.from }}
+          path: ${{ runner.temp }}/upgrade-test/evidence
+          if-no-files-found: warn
