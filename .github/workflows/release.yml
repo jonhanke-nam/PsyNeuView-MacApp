@@ -264,7 +264,11 @@ jobs:
       # launch check below still has something real to start.
       - name: Build the app (dry run, unsigned)
         if: github.event_name != 'push'
-        run: make app
+        # Signed ad hoc, so the check below that running it leaves the
+        # signature valid has one to check.
+        run: |
+          make app
+          codesign --force --deep --sign - .build/PsyNeuView.app
 
       # Start the built app itself and wait for it to report a finished boot,
       # the way a user's first launch does. The install check above runs the
@@ -290,6 +294,14 @@ jobs:
           name: first-launch-breakdown
           path: .build/boot-breakdown.json
           if-no-files-found: ignore
+
+      # Running the app must not write inside it (#130). Every release up to
+      # 0.6.21 was valid as shipped and broken by its own first launch, when
+      # the bundled Python wrote compiled files beside its sources; checking
+      # only what is shipped can't see that. Checked again after the other
+      # launches below.
+      - name: The app's signature is still valid after its first launch
+        run: codesign --verify --deep --strict --verbose=2 .build/PsyNeuView.app
 
       # An app update has to bring its PsyNeuView into use. Until #186 every
       # bundled user kept the version they first installed. This plants an
@@ -322,6 +334,9 @@ jobs:
           set -euo pipefail
           CURRENT="$(defaults read com.psyneuview.macapp repoPath 2>/dev/null || true)"
           ./scripts/check-working-copies-survive.sh --venv "${CURRENT}/backend/.venv"
+
+      - name: The app's signature is still valid after every launch
+        run: codesign --verify --deep --strict --verbose=2 .build/PsyNeuView.app
 
       - name: Notarize and staple DMG
         if: github.event_name == 'push'
