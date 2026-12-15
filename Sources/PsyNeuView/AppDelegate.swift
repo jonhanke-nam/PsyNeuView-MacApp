@@ -88,6 +88,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The update being downloaded, and what the person asked for (#130).
     private var updateFlow: UpdateFlow?
     private var updateFlowTimer: Timer?
+    /// A short alert said that the update is downloading, because the page
+    /// doesn't (an older PsyNeuView): a failure is said the same way.
+    private var saidDownloadNatively = false
     /// Why the last Sparkle check ran, for the line that logs what it found.
     private var lastCheckReason = "check"
 
@@ -848,13 +851,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if !ok { self?.logCollector.add("App update: \(why).", source: .system) }
                     }
             },
+            lostWaitingUpdate: { [weak self] in self?.stagedUpdate?.lost() ?? false },
             rememberDownload: { [weak self] in self?.preferences.downloadingUpdateVersion = $0 ?? "" },
             setTicking: { [weak self] on in self?.setUpdateFlowTicking(on) },
             log: { [weak self] line in self?.logCollector.add(line, source: .system) }))
         flow.onChange = { [weak self] progress in
-            self?.settingsHost.progress = progress
+            guard let self else { return }
+            self.settingsHost.progress = progress
             NotificationCenter.default.post(
                 name: AppSettingsHost.updateProgress, object: nil, userInfo: ["detail": progress.bridgeValue])
+            // The page didn't show the download, so it won't show this either.
+            if self.saidDownloadNatively, progress.state == .failed {
+                DispatchQueue.main.async { self.showDownloadNatively() }
+            }
+            if progress.state == .idle { self.saidDownloadNatively = false }
         }
         flow.onReady = { [weak self] version, install, release in
             guard let self else { return }
@@ -964,6 +974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let flow = updateFlow, flow.restartWhenReady, let view = frontmostAppWebView() else { return }
         view.evaluateJavaScript(SettingsBridge.updateProgressScript(flow.progress.bridgeValue)) { [weak self] shown, _ in
             guard shown as? Bool != true else { return }
+            self?.saidDownloadNatively = true
             self?.showDownloadNatively()
         }
     }
@@ -3178,8 +3189,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupWindow = window
     }
 
+    /// The server stops in `applicationWillTerminate`, once quitting is
+    /// certain: Keep downloading (#130) leaves the app running, server and all.
     @objc func quitApp() {
-        processManager.stopAllSync()
         NSApp.terminate(nil)
     }
 }
