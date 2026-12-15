@@ -16,6 +16,8 @@ INTERPRETER="${DEST}/bin/python3"
 
 if [ -x "${INTERPRETER}" ]; then
     echo "  ✓ Python ${PYTHON_VERSION} runtime already present"
+    # Anything that ran it since may have written its own compiled files.
+    ./scripts/precompile-python.sh "${DEST}"
     exit 0
 fi
 
@@ -47,5 +49,7 @@ if [ "${GOT}" != "${PYTHON_VERSION}" ]; then
     echo "Error: unpacked interpreter reports ${GOT}, expected ${PYTHON_VERSION}" >&2
     exit 1
 fi
+
+./scripts/precompile-python.sh "${DEST}"
 
 echo "  ✓ CPython ${PYTHON_VERSION} unpacked to ${DEST}"
