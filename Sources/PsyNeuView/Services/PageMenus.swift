@@ -121,6 +121,10 @@ struct PageMenuState: Equatable, Sendable {
     var items: [SettingsBridge.PageCommand: Item] = [:]
     var recent: [Entry] = []
     var tutorials: [Group] = []
+    /// Whether the app shows a Tutorials menu of its own, as the page's toolbar
+    /// does (PsyNeuView#772). Nil from a page from before that, whose toolbar
+    /// always has one.
+    var showTutorialsMenu: Bool? = nil
     /// The focus is in one of the page's text fields, whose typing has its own undo.
     var textField = false
     /// The open model's file name, while it has unsaved changes.
@@ -144,6 +148,7 @@ struct PageMenuState: Equatable, Sendable {
             let entries = Self.entries(group["entries"])
             return entries.isEmpty ? nil : Group(title: title, entries: entries)
         }
+        showTutorialsMenu = body["showTutorialsMenu"] as? Bool
         textField = body["textField"] as? Bool ?? false
         unsaved = body["unsaved"] as? String
     }
@@ -164,6 +169,9 @@ struct PageMenuState: Equatable, Sendable {
 final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     typealias Command = SettingsBridge.PageCommand
     typealias Request = SettingsBridge.PageRequest
+
+    /// Posted when a page says how its menu items look now.
+    static let stateDidChange = Notification.Name("PsyNeuView.pageMenuStateDidChange")
 
     /// What decides whether an item can be chosen.
     struct Context {
@@ -190,7 +198,14 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let file = NSMenu(title: "File")
     let edit = NSMenu(title: "Edit")
     let view = NSMenu(title: "View")
+    /// The app's own Tutorials menu, hidden unless the page shows its own
+    /// (PsyNeuView#772), and the Tutorials submenus of the PsyNeuView and Help
+    /// menus, which are always there. One list fills all three.
     let tutorials = NSMenu(title: "Tutorials")
+    let appTutorials = NSMenu(title: "Tutorials")
+    let helpTutorials = NSMenu(title: "Tutorials")
+    /// The Tutorials menu's item in the menu bar.
+    let tutorialsItem = NSMenuItem()
     private let recent = NSMenu(title: "Open Recent")
     /// Every fixed item that is a page command.
     private(set) var items: [NSMenuItem] = []
@@ -208,7 +223,11 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
         self.context = context
         self.send = send
         super.init()
-        for menu in [file, edit, view, tutorials, recent] { menu.delegate = self }
+        for menu in [file, edit, view, tutorials, appTutorials, helpTutorials, recent] { menu.delegate = self }
+        tutorialsItem.submenu = tutorials
+        // Until a page says otherwise; showing it later adds to the bar,
+        // where taking it away would move what someone is reaching for.
+        tutorialsItem.isHidden = true
         buildFile()
         buildEdit()
         buildView()
@@ -286,7 +305,14 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// Call once the app's own first items are in the Tutorials menu.
     func finishTutorials() {
         tutorialsHead = tutorials.items.count
-        refresh(tutorials)
+        for menu in [tutorials, appTutorials, helpTutorials] { refresh(menu) }
+    }
+
+    /// Show or hide the Tutorials menu as the page in front says. With no page,
+    /// or one still loading, it stays as it was.
+    func followTutorialsSetting() {
+        guard let state = context().state else { return }
+        tutorialsItem.isHidden = !(state.showTutorialsMenu ?? true)
     }
 
     @discardableResult
@@ -321,6 +347,8 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard let request = Self.request(of: item) else { return true }
+        // Always: without a page it says where the tutorials will be.
+        if request.command == .openTutorials { return true }
         return Self.isEnabled(request.command, in: context())
     }
 
@@ -348,7 +376,8 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private func refresh(_ menu: NSMenu) {
         let state = context().state
         if menu === recent { return fillRecent(state) }
-        if menu === tutorials { return fillTutorials(state) }
+        if menu === tutorials { return fillTutorials(tutorials, after: tutorialsHead, state) }
+        if menu === appTutorials || menu === helpTutorials { return fillTutorials(menu, after: 0, state) }
         for item in menu.items {
             guard let command = Self.request(of: item)?.command else { continue }
             let said = state?.items[command]
@@ -440,10 +469,15 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    private func fillTutorials(_ state: PageMenuState?) {
-        while tutorials.items.count > tutorialsHead { tutorials.removeItem(at: tutorialsHead) }
-        guard let groups = state?.tutorials, !groups.isEmpty else { return }
-        tutorials.addItem(.separator())
+    /// The walkthroughs the page has, by section, after the first `head` items.
+    private func fillTutorials(_ tutorials: NSMenu, after head: Int, _ state: PageMenuState?) {
+        while tutorials.items.count > head { tutorials.removeItem(at: head) }
+        guard let groups = state?.tutorials, !groups.isEmpty else {
+            // No page to list them yet: the submenus keep the way to the page's own.
+            if head == 0 { tutorials.addItem(row("Tutorials and Walkthroughs…", Request(command: .openTutorials))) }
+            return
+        }
+        if head > 0 { tutorials.addItem(.separator()) }
         for group in groups {
             let menu = NSMenu(title: group.title)
             for entry in group.entries {

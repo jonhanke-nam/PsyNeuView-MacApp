@@ -171,6 +171,9 @@ protocol SettingsBridgeHost: AnyObject {
 ///          state: { items: { <event>: { enabled, checked?, title?, keys? } },
 ///                   recent: [{ which, title, detail? }],
 ///                   tutorials: [{ title, entries: [{ which, title, checked }] }],
+///                   showTutorialsMenu?: whether the app's own Tutorials menu
+///                     is shown (PsyNeuView#772; absent from pages before it,
+///                     which means shown),
 ///                   textField, unsaved: string | null }; see PageMenuState)
 ///     { op: "startupTimesSummary" }  -> { summary: string | null }
 ///         ("Startup: usually 6.1 s on this Mac"; null before any start

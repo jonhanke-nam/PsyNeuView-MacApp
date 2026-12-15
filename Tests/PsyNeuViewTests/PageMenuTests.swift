@@ -188,6 +188,57 @@ final class PageMenuTests: XCTestCase {
         XCTAssertEqual(titles(m.tutorials), ["Tutorials and Walkthroughs…"])
     }
 
+    /// PsyNeuView#772: the PsyNeuView and Help menus always have the list, and
+    /// it is the Tutorials menu's.
+    func testTheTutorialsSubmenusListWhatTheTutorialsMenuDoes() throws {
+        let m = menus()
+        for menu in [m.appTutorials, m.helpTutorials] {
+            // No page yet: the way to the page's own list, which starts it.
+            open(menu)
+            XCTAssertEqual(titles(menu), ["Tutorials and Walkthroughs…"])
+            XCTAssertTrue(m.validateMenuItem(menu.items[0]))
+            m.choose(menu.items[0])
+            XCTAssertEqual(sent.last, .init(command: .openTutorials))
+        }
+        context = page([
+            "items": ["pnv:menu-start-walkthrough": ["enabled": true], "pnv:menu-stop-walkthrough": ["enabled": true]],
+            "tutorials": [
+                ["title": "First Steps", "entries": [["which": "one", "title": "1. One"], ["which": "two", "title": "2. Two", "checked": true]]],
+                ["title": "Getting started", "entries": [["which": "demo", "title": "Demo"]]],
+            ],
+        ])
+        open(m.tutorials)
+        for menu in [m.appTutorials, m.helpTutorials] {
+            for _ in 0..<2 {  // opening it again doesn't pile them up
+                open(menu)
+                XCTAssertEqual(titles(menu), ["First Steps", "Getting started", "-", "Stop the Current Walkthrough"])
+            }
+            XCTAssertEqual(titles(menu), Array(titles(m.tutorials).dropFirst(2)))
+            let steps = try submenu("First Steps", of: menu)
+            XCTAssertEqual(steps.items.map(\.state), [.off, .on])
+            XCTAssertTrue(m.validateMenuItem(steps.items[0]))
+            m.choose(steps.items[0])
+            XCTAssertEqual(sent.last, .init(command: .startWalkthrough, which: "one"))
+        }
+    }
+
+    /// The app's own Tutorials menu follows the page's setting, off by default.
+    func testTheTutorialsMenuIsShownOnlyWhenThePageShowsIts() {
+        let m = menus()
+        func shown(_ c: PageMenus.Context) -> Bool {
+            context = c
+            m.followTutorialsSetting()
+            return !m.tutorialsItem.isHidden
+        }
+        XCTAssertTrue(m.tutorialsItem.isHidden, "hidden until a page says otherwise")
+        XCTAssertFalse(shown(.init()))
+        XCTAssertFalse(shown(page(["items": [:], "showTutorialsMenu": false])))
+        XCTAssertTrue(shown(page(["items": [:], "showTutorialsMenu": true])))
+        XCTAssertTrue(shown(.init(serverRunning: true, hasWindow: true)), "a page that is loading changes nothing")
+        XCTAssertFalse(shown(page(["items": [:], "showTutorialsMenu": false])))
+        XCTAssertTrue(shown(page(["items": [:]])), "a page from before the setting always has its own")
+    }
+
     func testStateIsReadLeniently() {
         XCTAssertNil(PageMenuState(nil))
         XCTAssertNil(PageMenuState(["recent": []]))
