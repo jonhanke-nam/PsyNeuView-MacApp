@@ -62,13 +62,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The app is the only scheduler (#81): before Sparkle starts, its own
     /// scheduled check is switched off, so it never opens its modal alert on
     /// its own timer. The app's launch and hourly checks ask instead.
-    private lazy var sparkleUpdater: SPUStandardUpdaterController = {
+    private lazy var sparkleUpdater: AppUpdater = {
         if AppIdentity.current.updatesEnabled {
             appChecksForUpdates = AppUpdateWatch.takeOverScheduling(defaults: .standard)
         }
-        return SPUStandardUpdaterController(
-            startingUpdater: AppIdentity.current.updatesEnabled,
-            updaterDelegate: appUpdateObserver, userDriverDelegate: nil)
+        let updater = AppUpdater(
+            startingUpdater: AppIdentity.current.updatesEnabled, updaterDelegate: appUpdateObserver)
+        if let error = updater.startError {
+            logCollector.add("App updates are off: the updater couldn't start (\(error.localizedDescription)).", source: .system)
+        }
+        return updater
     }()
 
     /// Whether the app looks for updates on its own, at launch and hourly
@@ -82,6 +85,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The downloaded update waiting to install on quit, and replacing it
     /// with a newer one (#120). Nil in the test app.
     private var stagedUpdate: StagedUpdateController?
+    /// The update being downloaded, and what the person asked for (#130).
+    private var updateFlow: UpdateFlow?
+    private var updateFlowTimer: Timer?
     /// Why the last Sparkle check ran, for the line that logs what it found.
     private var lastCheckReason = "check"
 
@@ -182,21 +188,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Not while an update waits: Sparkle refuses then (#120).
             guard !self.sparkleUpdater.updater.sessionInProgress else { return }
             self.lastCheckReason = "release candidates turned \(self.preferences.receiveReleaseCandidates ? "on" : "off")"
-            self.sparkleUpdater.updater.checkForUpdateInformation()
+            self.sparkleUpdater.checkQuietly()
         }
         settingsHost.onInstallAppUpdate = { [weak self] in
-            guard let self else { return }
-            // Downloaded already (#120): install it; Sparkle can't be asked
-            // while its update waits.
-            if self.stagedUpdate?.installNow() == true { return }
-            if self.sparkleUpdater.updater.sessionInProgress {
-                self.logCollector.add(
-                    "Install app update: Sparkle is still checking or downloading; it says when it's ready.",
-                    source: .system)
-                return
-            }
-            self.sparkleUpdater.checkForUpdates(nil)
+            self?.installAndRestart()
+            self?.sayNativelyIfThePageCannot()
         }
+        settingsHost.onUpdateStep = { [weak self] step in self?.performUpdateStep(step) }
+        settingsHost.onDismissUpdateFailure = { [weak self] in self?.updateFlow?.dismissFailure() }
         // The page's own controls for native menu items (#121): each runs
         // the method its menu item runs, nothing new.
         settingsHost.log = { [weak self] line in self?.logCollector.add(line, source: .system) }
@@ -244,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // A check the person asked for says what it found (#739).
                 self.checkReporter.heard(
                     found: found, running: AppUpdateWatch.runningVersion,
-                    downloads: self.sparkleUpdater.updater.automaticallyDownloadsUpdates)
+                    downloads: self.updateFlow?.downloadsWhatItFinds ?? false)
                 guard host.foundAppUpdate != found else { return }
                 host.foundAppUpdate = found
                 // Every open window's page hears it, as after any setting change.
@@ -255,7 +254,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // A check the person asked for that stopped with an error (#739).
         appUpdateObserver.onError = { [weak self] error in
-            MainActor.assumeIsolated { self?.checkReporter.heard(error: error) }
+            MainActor.assumeIsolated {
+                // A replaced update's session ends with an error (#120): not news.
+                guard self?.stagedUpdate?.replacing == nil else { return }
+                self?.checkReporter.heard(error: error)
+            }
         }
         pagePreferences.log = { [weak self] line in self?.logCollector.add(line, source: .system) }
         configureProblemReport()
@@ -493,8 +496,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// feed, held to `StagedUpdate.preQuitBudget` (3 s), so an older
     /// download never installs when a newer version is out. Nothing else
     /// waits: without a waiting update the app quits at once.
+    ///
+    /// Quitting while an update downloads loses the download (#130), so it
+    /// asks first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let staged = stagedUpdate, !staged.installRequested else { return .terminateNow }
+        guard quitsDuringDownload() else { return .terminateCancel }
         // Sparkle's installer is being removed: let that finish (it has its
         // own short limit), since the installer starts when the app quits.
         if staged.withdrawing {
@@ -791,7 +798,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let host = self.settingsHost else { return }
             host.foundAppUpdate = found
             // Restart to update installs the waiting update, and only it.
-            host.installNow = ready ? { [weak self] in self?.stagedUpdate?.installNow() } : nil
+            host.installNow = ready ? { [weak self] in self?.installWaitingUpdate() } : nil
             if let found {
                 self.preferences.foundUpdateVersion = found.version
                 self.preferences.foundUpdateNotesURL = found.releaseNotesURL ?? ""
@@ -803,14 +810,214 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 center.post(name: AppSettingsHost.updateReady, object: nil,
                             userInfo: ["version": found.version])
                 self.checkReporter.heardReady(version: found.version)
+                // Install and restart was chosen while it downloaded (#130).
+                if self.updateFlow?.restartWhenReady == true {
+                    self.updateFlow?.restartHandled()
+                    self.askToRestartToUpdate()
+                }
             }
         }
-        appUpdateObserver.onReadyToInstall = { [weak self] found, install in
+        configureUpdateFlow()
+    }
+
+    // MARK: - Downloading an update (#130)
+
+    /// The download the page shows, can wait on and can cancel: `UpdateFlow`
+    /// with the real effects.
+    private func configureUpdateFlow() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.psyneuview.macapp"
+        let interrupted = preferences.downloadingUpdateVersion
+        if !interrupted.isEmpty {
+            logCollector.add(
+                "The download of app update \(interrupted) didn't finish before PsyNeuView quit; it starts over.",
+                source: .system)
+            preferences.downloadingUpdateVersion = ""
+        }
+        let flow = UpdateFlow(interrupted: interrupted, effects: UpdateFlow.Effects(
+            startCheck: { [weak self] in self?.runUpdateCheck(reason: "Install and restart", askedByPerson: true) },
+            refusal: { [weak self] in
+                self?.preferences.githubConnection == false
+                    ? "App updates come from GitHub, so the update wasn't downloaded. " + AppUpdateWatch.githubOffMessage : nil
+            },
+            sessionInProgress: { [weak self] in self?.sparkleUpdater.updater.sessionInProgress ?? true },
+            downloadsWithoutAsking: { [weak self] in self?.downloadsWithoutAsking ?? false },
+            stopUnpacking: { [weak self] in
+                StagedUpdateSystem.withdrawInstaller(
+                    label: StagedUpdate.installerJobLabel(bundleIdentifier: bundleID),
+                    timeout: StagedUpdate.withdrawTimeout) { ok, why in
+                        if !ok { self?.logCollector.add("App update: \(why).", source: .system) }
+                    }
+            },
+            rememberDownload: { [weak self] in self?.preferences.downloadingUpdateVersion = $0 ?? "" },
+            setTicking: { [weak self] on in self?.setUpdateFlowTicking(on) },
+            log: { [weak self] line in self?.logCollector.add(line, source: .system) }))
+        flow.onChange = { [weak self] progress in
+            self?.settingsHost.progress = progress
+            NotificationCenter.default.post(
+                name: AppSettingsHost.updateProgress, object: nil, userInfo: ["detail": progress.bridgeValue])
+        }
+        flow.onReady = { [weak self] version, install, release in
             guard let self else { return }
-            MainActor.assumeIsolated {
-                self.stagedUpdate?.didStage(found, install: install)
+            let known = self.settingsHost.foundAppUpdate
+            self.stagedUpdate?.didStage(
+                known?.version == version ? known! : AppUpdateWatch.Found(version: version),
+                install: install, release: release)
+        }
+        updateFlow = flow
+        sparkleUpdater.driver.flow = flow
+        appUpdateObserver.onSessionEnded = { [weak self] in
+            MainActor.assumeIsolated { self?.updateFlow?.sessionEnded() }
+        }
+        appUpdateObserver.showsReleaseNotes = { [weak self] in
+            MainActor.assumeIsolated { self?.sparkleUpdater.driver.quiet == false }
+        }
+    }
+
+    /// Automatic install is on, and replacing the app needs no password: one
+    /// would be asked for in the middle of whatever the person is doing.
+    private var downloadsWithoutAsking: Bool {
+        sparkleUpdater.updater.automaticallyDownloadsUpdates && !AppReplacement.needsPassword()
+    }
+
+    private func setUpdateFlowTicking(_ on: Bool) {
+        guard on != (updateFlowTimer != nil) else { return }
+        updateFlowTimer?.invalidate()
+        updateFlowTimer = nil
+        guard on else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateFlow?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        updateFlowTimer = timer
+    }
+
+    /// Install and restart, from the notice, Settings or a menu. Downloaded
+    /// already: asks about unsaved work and restarts. Otherwise it joins the
+    /// download under way, or starts one, and restarts after it.
+    private func installAndRestart() {
+        if stagedUpdate?.hasStaged == true { return askToRestartToUpdate() }
+        // Sparkle's own window is doing it: bring that forward.
+        if sparkleUpdater.showsSparkleWindow { return sparkleUpdater.checkForUpdates(nil) }
+        updateFlow?.requestInstall()
+    }
+
+    /// The app menu's update item, and the page's Cancel and Try again.
+    private func performUpdateStep(_ step: UpdateMenuTitles.UpdateStep) {
+        switch step {
+        case .restart, .install, .restartWhenReady: installAndRestart()
+        case .cancelRestart: updateFlow?.cancelRestart()
+        case .retry: updateFlow?.retry()
+        }
+    }
+
+    /// The update is ready and the person asked to restart: the page asks
+    /// about unsaved work first, then calls `installAndRelaunch`. Without a
+    /// page that can, the app asks.
+    private func askToRestartToUpdate() {
+        routeToPage(.restartToUpdate) { nativePageCommand(.restartToUpdate) }
+    }
+
+    private func askToRestartToUpdateNatively() {
+        guard let version = stagedUpdate?.staged?.version, stagedUpdate?.hasStaged == true else { return }
+        let alert = NSAlert()
+        alert.messageText = "Restart to update to \(version)?"
+        alert.informativeText = "PsyNeuView \(version) has downloaded. Save your work first: "
+            + "PsyNeuView closes, updates and opens again."
+        alert.addButton(withTitle: "Restart to update")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn { installWaitingUpdate() }
+    }
+
+    /// Install the waiting update and relaunch. The window that asked has
+    /// dealt with its own unsaved work; any other window is asked about here.
+    private func installWaitingUpdate() {
+        let front = frontmostAppWebView()
+        let others = appWebViews().filter { $0 !== front }
+        guard !others.isEmpty else { _ = stagedUpdate?.installNow(); return }
+        let group = DispatchGroup()
+        var unsaved = 0
+        for view in others {
+            group.enter()
+            view.evaluateJavaScript(SettingsBridge.unsavedWorkScript) { result, _ in
+                if result as? Bool == true { unsaved += 1 }
+                group.leave()
             }
         }
+        group.notify(queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                if unsaved > 0 {
+                    let alert = NSAlert()
+                    alert.messageText = "Another PsyNeuView window has unsaved changes"
+                    alert.informativeText = "Restarting closes every window, and those changes would be lost."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Restart anyway")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                }
+                _ = self?.stagedUpdate?.installNow()
+            }
+        }
+    }
+
+    /// A page from before #130 shows no progress, so its Install and restart
+    /// would look ignored: say what is happening here instead.
+    private func sayNativelyIfThePageCannot() {
+        guard let flow = updateFlow, flow.restartWhenReady, let view = frontmostAppWebView() else { return }
+        view.evaluateJavaScript(SettingsBridge.updateProgressScript(flow.progress.bridgeValue)) { [weak self] shown, _ in
+            guard shown as? Bool != true else { return }
+            self?.showDownloadNatively()
+        }
+    }
+
+    /// A download in words, with its one step, for when no page shows it.
+    private func showDownloadNatively() {
+        guard let progress = updateFlow?.progress, progress.state != .idle else { return }
+        let alert = NSAlert()
+        let what = progress.version.map { "PsyNeuView \($0)" } ?? "The update"
+        let done = progress.percent.map { " (\($0)% so far)" } ?? ""
+        switch progress.state {
+        case .failed:
+            alert.messageText = "The update didn't download"
+            alert.informativeText = progress.message ?? ""
+            alert.addButton(withTitle: "Try again")
+            alert.addButton(withTitle: "OK")
+            if alert.runModal() == .alertFirstButtonReturn { updateFlow?.retry() } else { updateFlow?.dismissFailure() }
+        case _ where progress.restartWhenReady:
+            alert.messageText = "PsyNeuView will restart when the update has downloaded"
+            alert.informativeText = "\(what) is downloading\(done). You'll be asked about your work before it restarts."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel the restart")
+            if alert.runModal() == .alertSecondButtonReturn { updateFlow?.cancelRestart() }
+        default:
+            alert.messageText = "App update"
+            alert.informativeText = "\(what) is downloading\(done). It installs when you quit."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Restart when it has downloaded")
+            if alert.runModal() == .alertSecondButtonReturn { installAndRestart() }
+        }
+    }
+
+    /// Quitting while an update downloads loses what has arrived: Sparkle
+    /// can't carry a download on. Say so, and let the person choose. Logging
+    /// out, restarting or shutting down the Mac is never held up; the next
+    /// launch then says that the download starts over.
+    private func quitsDuringDownload() -> Bool {
+        guard let flow = updateFlow, flow.downloadUnderWay, !Self.macIsShuttingDown else { return true }
+        let progress = flow.progress
+        let alert = NSAlert()
+        alert.messageText = "PsyNeuView \(progress.version ?? "") is still downloading"
+        alert.informativeText = (progress.percent.map { "\($0)% has arrived. " } ?? "")
+            + "If you quit now, the download starts over next time."
+        alert.addButton(withTitle: "Keep downloading")
+        alert.addButton(withTitle: "Quit")
+        // It may finish while this is open, and then it installs on quit.
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// The quit came from logging out, restarting or shutting down the Mac.
+    private static var macIsShuttingDown: Bool {
+        // macOS puts the reason on the quit event only then.
+        NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
     }
 
     /// The waiting update's controller (#120), with the real effects: the
@@ -828,7 +1035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     label: StagedUpdate.installerJobLabel(bundleIdentifier: bundleID),
                     timeout: timeout, done: done)
             },
-            downloadsReplacement: { [weak self] in self?.sparkleUpdater.updater.automaticallyDownloadsUpdates ?? false },
+            downloadsReplacement: { [weak self] in self?.downloadsWithoutAsking ?? false },
             sessionInProgress: { [weak self] in self?.sparkleUpdater.updater.sessionInProgress ?? true },
             startCheck: { [weak self] reason in self?.runUpdateCheck(reason: reason, askedByPerson: true) },
             after: { delay, block in
@@ -918,13 +1125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastCheckReason = reason
         logCollector.add(StagedUpdate.logLine(
             reason: reason, running: running, staged: nil, found: nil, action: .checking), source: .system)
-        switch check {
-        case .background:
-            appUpdateObserver.appAskedForBackgroundCheck = true
-            updater.checkForUpdatesInBackground()
-        case .informationOnly: updater.checkForUpdateInformation()
-        case .none: break
-        }
+        // One kind of check since #130: `UpdateFlow` downloads what it finds
+        // with automatic install on or after a click, and otherwise only lets
+        // the notice offer it.
+        sparkleUpdater.checkQuietly()
     }
 
     /// Check for an app update at every launch, a few seconds in (#74).
@@ -980,8 +1184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         appUpdateItem?.title = UpdateMenuTitles.appUpdate(
             installedVersion: version, updatesEnabled: AppIdentity.current.updatesEnabled)
-        let restart = UpdateMenuTitles.restartToUpdate(
-            staged: stagedUpdate?.hasStaged == true ? stagedUpdate?.staged?.version : nil)
+        let restart = updateStep()?.title
         restartToUpdateItem?.title = restart ?? ""
         restartToUpdateItem?.isHidden = restart == nil
 
@@ -1389,6 +1592,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        // A download under way has no Sparkle window to bring forward (#130).
+        if let state = updateFlow?.progress.state, state != .idle { return showDownloadNatively() }
         sparkleUpdater.checkForUpdates(nil)
     }
 
@@ -1478,7 +1683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .restart:
             alert.addButton(withTitle: UpdateMenuTitles.restartToUpdate(staged: stagedUpdate?.staged?.version) ?? "Restart to update")
             alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn { stagedUpdate?.installNow() }
+            if alert.runModal() == .alertFirstButtonReturn { installWaitingUpdate() }
         case .settings:
             alert.addButton(withTitle: "Open Settings")
             alert.addButton(withTitle: "Cancel")
@@ -1499,16 +1704,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let restart { alert.addButton(withTitle: restart) }
         alert.addButton(withTitle: restart == nil ? "OK" : "Later")
         if restart != nil, alert.runModal() == .alertFirstButtonReturn {
-            stagedUpdate?.installNow()
+            installWaitingUpdate()
         } else if restart == nil {
             alert.runModal()
         }
     }
 
-    /// Restart to update to X (App menu, #120): the person asked, so install
-    /// the waiting update and relaunch.
+    /// The update item (App menu, #120, #130): what its title says.
     @objc func restartToUpdate() {
-        stagedUpdate?.installNow()
+        guard let step = updateStep()?.step else { return }
+        performUpdateStep(step)
+    }
+
+    /// What the app menu's update item offers now.
+    private func updateStep() -> (title: String, step: UpdateMenuTitles.UpdateStep)? {
+        guard AppIdentity.current.updatesEnabled else { return nil }
+        let found = settingsHost?.foundAppUpdate
+        let waiting = AppUpdateWatch.isWaiting(running: AppUpdateWatch.runningVersion, found: found)
+        return UpdateMenuTitles.updateStep(
+            ready: stagedUpdate?.hasStaged == true ? stagedUpdate?.staged?.version : nil,
+            available: waiting ? found?.version : nil,
+            progress: updateFlow?.progress ?? UpdateFlow.Progress())
     }
 
     @objc func checkForUpdates() {
@@ -1797,6 +2013,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             logCollector.add("Tutorials open in the PsyNeuView window once it has started.", source: .system)
             startingWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+        case .restartToUpdate:
+            askToRestartToUpdateNatively()
         }
     }
 
@@ -2345,6 +2563,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let view = window.contentView.flatMap(Self.findWebView) { return view }
         }
         return nil
+    }
+
+    /// The web view of every app window.
+    private func appWebViews() -> [WKWebView] {
+        appWindows.compactMap { $0.contentView.flatMap(Self.findWebView) }
     }
 
     private static func findWebView(in view: NSView) -> WKWebView? {

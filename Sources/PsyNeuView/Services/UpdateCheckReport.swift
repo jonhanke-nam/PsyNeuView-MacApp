@@ -153,6 +153,50 @@ enum UpdateCheckReport {
         }
     }
 
+    /// Why a download stopped (#130), and what to do.
+    static func downloadMessage(_ error: NSError, version: String?) -> String {
+        let what = version.map { "PsyNeuView \($0)" } ?? "The update"
+        let codes = urlErrorCodes(error)
+        if codes.contains(NSURLErrorNotConnectedToInternet) {
+            return "\(what) didn't download: this Mac is offline. Connect to the internet, then try again."
+        }
+        if codes.contains(NSURLErrorTimedOut) {
+            return "The download of \(what) stopped: nothing arrived for a minute. "
+                + "Check your internet connection, then try again."
+        }
+        if isOffline(error) {
+            return "The download of \(what) was cut off. Check your internet connection, then try again."
+        }
+        if isDiskFull(error) {
+            return "\(what) didn't download: this Mac's disk is full. Free some space, then try again."
+        }
+        guard error.domain == sparkleErrorDomain else {
+            return "\(what) didn't download. Try again in a few minutes."
+        }
+        switch error.code {
+        case 2000, 2001:
+            return "\(what) didn't download: the server didn't send it. Try again in a few minutes."
+        case 4007:
+            return "\(what) wasn't installed, because the password wasn't given. Try again to be asked for it."
+        case 4000, 4005, 4006, 4012:
+            return "\(what) downloaded, but it couldn't be prepared to install. Try again."
+        default:
+            return plainMessage(error)
+        }
+    }
+
+    /// The network error codes in `error` and the errors it wraps.
+    private static func urlErrorCodes(_ error: NSError) -> [Int] {
+        let own = error.domain == NSURLErrorDomain ? [error.code] : []
+        return own + ((error.userInfo[NSUnderlyingErrorKey] as? NSError).map(urlErrorCodes) ?? [])
+    }
+
+    private static func isDiskFull(_ error: NSError) -> Bool {
+        if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteOutOfSpaceError { return true }
+        if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOSPC) { return true }
+        return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isDiskFull) ?? false
+    }
+
     /// Offline, timed out, or the server couldn't be found, here or in the
     /// error Sparkle wraps.
     static func isOffline(_ error: NSError) -> Bool {
