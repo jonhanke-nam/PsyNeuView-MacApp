@@ -380,17 +380,48 @@ struct AppWindowView: NSViewRepresentable {
         /// Send the page a command, now or, for one that can wait, once it has
         /// loaded. A page that doesn't take it gets the native fallback.
         func runPageCommand(_ request: SettingsBridge.PageRequest) {
-            let unhandled = {
-                NotificationCenter.default.post(
-                    name: SettingsBridge.pageCommandUnhandled, object: nil,
-                    userInfo: ["command": request.command.rawValue])
-            }
             guard pageLoaded, let view = zoomedView, !view.isLoading else {
-                if request.command.waitsForPage { pageCommandsPending.insert(request) } else { unhandled() }
+                if request.command.waitsForPage { pageCommandsPending.insert(request) } else { pageDidNotTake(request) }
                 return
             }
-            view.evaluateJavaScript(SettingsBridge.pageCommandScript(request)) { result, _ in
-                if (result as? Bool) != true { unhandled() }
+            view.evaluateJavaScript(SettingsBridge.pageCommandScript(request)) { [weak self] result, _ in
+                if (result as? Bool) != true { self?.pageDidNotTake(request) }
+            }
+        }
+
+        private func pageDidNotTake(_ request: SettingsBridge.PageRequest) {
+            NotificationCenter.default.post(
+                name: SettingsBridge.pageCommandUnhandled, object: nil,
+                userInfo: ["command": request.command.rawValue])
+        }
+
+        /// How long a page that has just loaded has to take a command that
+        /// waited for it. A test shortens it.
+        var lateCommandPatience: TimeInterval = 10
+
+        /// Give a page that has just loaded a command that waited for it. It
+        /// takes it once it has mounted, which can be a moment after it
+        /// loaded; a page from before the command never does, and then the
+        /// native thing happens. A restart to update asked for with every
+        /// window closed used to end there without a word (PsyNeuView#767).
+        private func sendToLoadedPage(_ request: SettingsBridge.PageRequest, _ view: WKWebView) {
+            // Flag and event: the page reads the flag when it mounts.
+            view.evaluateJavaScript(SettingsBridge.pageCommandScript(request), completionHandler: nil)
+            checkTaken(request, view, until: Date().addingTimeInterval(lateCommandPatience))
+        }
+
+        private func checkTaken(_ request: SettingsBridge.PageRequest, _ view: WKWebView, until deadline: Date) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + min(0.5, lateCommandPatience)) { [weak self, weak view] in
+                guard let self, let view else { return }
+                // Loading again: the next page gets it.
+                guard self.pageLoaded else { self.pageCommandsPending.insert(request); return }
+                let givingUp = Date() >= deadline
+                view.evaluateJavaScript(
+                    SettingsBridge.pageCommandTakenScript(request, givingUp: givingUp)
+                ) { [weak self] taken, _ in
+                    guard let self, (taken as? Bool) != true else { return }
+                    if givingUp { self.pageDidNotTake(request) } else { self.checkTaken(request, view, until: deadline) }
+                }
             }
         }
 
@@ -765,11 +796,9 @@ struct AppWindowView: NSViewRepresentable {
                 openShortcutsPending = false
                 webView.evaluateJavaScript(SettingsBridge.openShortcutsScript, completionHandler: nil)
             }
-            for request in pageCommandsPending {
-                // Flag and event: the page reads the flag when it mounts.
-                webView.evaluateJavaScript(SettingsBridge.pageCommandScript(request), completionHandler: nil)
-            }
+            let waited = pageCommandsPending
             pageCommandsPending.removeAll()
+            for request in waited { sendToLoadedPage(request, webView) }
             if openAboutPending {
                 // Flag and event: the page may not have mounted yet, and reads
                 // the flag when it does.

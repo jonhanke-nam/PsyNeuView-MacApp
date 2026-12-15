@@ -89,6 +89,18 @@ extension SettingsBridge {
             + " !!(window.__pnvMenuHandles || {})[\(name)] && !(window.__pnvMenuDeclined || {})[\(name)];"
     }
 
+    /// Whether the page has taken a command sent as it loaded: it clears the
+    /// request as it runs it, and may only do that once it has mounted. With
+    /// `givingUp`, a request not taken is withdrawn, so that the page can't
+    /// still run it after the app has.
+    static func pageCommandTakenScript(_ request: PageRequest, givingUp: Bool) -> String {
+        let name = jsString(request.command.rawValue)
+        return "(() => { const asked = window.__pnvMenuRequests || {}; "
+            + "if (asked[\(name)] === false) return true; "
+            + (givingUp ? "asked[\(name)] = false; " : "")
+            + "return false; })()"
+    }
+
     /// Any text as a JavaScript string literal: JSON's, which JavaScript reads.
     static func jsString(_ s: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed]),
