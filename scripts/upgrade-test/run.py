@@ -577,6 +577,36 @@ def newer_while_waiting(feed, offer):
     return newer
 
 
+def older_page(feed, offer):
+    """This app with a page from before #130, which shows none of it: the app
+    says it in short alerts of its own."""
+    new = offer()
+    before = relaunch_with(feed, new, SLOW)
+    press("^Install and restart$")
+    says("PsyNeuView will restart when the update has downloaded", 15)
+    shot("older-page-1-says-so")
+    press("^OK$")
+    let_it_finish(feed)
+    says(rf"Restart to update to {re.escape(new['version'])}\?", 120)
+    shot("older-page-2-asks")
+    if pid() != before:
+        raise Failed("the app restarted without asking about unsaved work")
+    press("^Restart to update$")
+    require_running(new["version"], before)
+    return new
+
+
+def with_page_from(app, other):
+    """Swap the PsyNeuView an app carries for the one another app carries."""
+    def carried(a):
+        resources = os.path.join(a, "Contents/Resources")
+        return [os.path.join(resources, n) for n in os.listdir(resources) if re.fullmatch(r"psyneuview-.*\.tar\.gz", n)]
+    for path in carried(app):
+        os.remove(path)
+    for path in carried(other):
+        shutil.copy(path, os.path.join(app, "Contents/Resources"))
+
+
 def remembers_clicks():
     """Whether the installed app has #130."""
     with open(os.path.join(APP, "Contents/MacOS/PsyNeuView"), "rb") as f:
@@ -586,7 +616,7 @@ def remembers_clicks():
 CASES = {
     "one-click": one_click, "one-click-off": one_click_off, "earlier-version": earlier_version,
     "slow-then-stuck": slow_then_stuck, "interrupted": interrupted,
-    "quit-during-download": quit_during_download, "newer-while-waiting": newer_while_waiting,
+    "older-page": older_page, "quit-during-download": quit_during_download, "newer-while-waiting": newer_while_waiting,
 }
 
 
@@ -606,6 +636,7 @@ def main():
     p.add_argument("--signature", help="the new DMG's real signature (--keys real)")
     p.add_argument("--old-version", help="call the installed copy this version (--keys test)")
     p.add_argument("--new-version", help="call the first offered copy this version (--keys test)")
+    p.add_argument("--page-from", help="carry the PsyNeuView of this published version instead (--keys test)")
     a = p.parse_args()
     cases = a.cases.split(",")
     if unknown := [c for c in cases if c not in CASES]:
@@ -620,6 +651,10 @@ def main():
         raise Failed("macOS won't let this runner press buttons (no accessibility permission)")
 
     old, new = app_from(a.old, "old"), app_from(a.new, "new")
+    if a.page_from:
+        older = app_from(a.page_from, "page-from")
+        for app in (old, new):
+            with_page_from(app, older)
     files = os.path.join(WORK, "files")
     os.makedirs(files)
     private = public = None

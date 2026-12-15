@@ -112,6 +112,9 @@ jobs:
           - name: slow, stuck, interrupted, and quit during a download
             from: self
             cases: slow-then-stuck,interrupted,quit-during-download
+          - name: this app with an older page
+            from: older-page
+            cases: older-page
     env:
       KEYS: ${{ inputs.keys || 'test' }}
       FROM: ${{ matrix.from }}
@@ -137,11 +140,14 @@ jobs:
             # This build upgrades itself to the same build under later numbers.
             # Always the run's own key: the real one must never sign a version
             # that isn't being released.
-            self) OLD="$NEW"; KEYS=test ;;
+            self | older-page) OLD="$NEW"; KEYS=test ;;
           esac
           if [ "$KEYS" = real ]; then
             python3 scripts/upgrade-test/run.py --old "$OLD" --new "$NEW" --cases "$CASES" \
               --keys real --signature "$(cat build-to-test/signature.txt)"
+          elif [ "$FROM" = older-page ]; then
+            python3 scripts/upgrade-test/run.py --old "$OLD" --old-version "$NEXT" --new "$NEW" --cases "$CASES" \
+              --page-from "https://github.com/jonhanke-nam/PsyNeuView-releases/releases/download/v0.6.21/PsyNeuView-0.6.21.dmg"
           elif [ "$FROM" = self ]; then
             python3 scripts/upgrade-test/run.py --old "$OLD" --old-version "$NEXT" --new "$NEW" --cases "$CASES"
           else

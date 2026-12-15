@@ -42,6 +42,7 @@ requests.
 | newer-while-waiting | one version has downloaded when a newer comes out; one restart reaches the newer (#120) |
 | slow-then-stuck | a slow connection that goes silent: each is said, then Try again works |
 | interrupted | the connection is cut part way: it is said, then Try again works |
+| older-page | this app carrying the PsyNeuView of 0.6.21, whose page shows no download: the app says it in alerts, and asks before restarting |
 | quit-during-download | quitting asks first, installs nothing, and the next launch starts over |
 
 **How a published app is pointed at a test feed.** It can't be told to: the
@@ -50,6 +51,11 @@ changes it. The runner is changed instead. Its hosts file sends
 `jonhanke-nam.github.io` to itself, and its own keychain trusts a certificate
 made for that run. Both need administrator rights over the Mac, so nothing that
 ships is weaker for it.
+
+It also checks that the installed app still matches its signature after it has
+run. Versions up to 0.6.21 broke theirs at their first launch, because the
+bundled Python wrote compiled files inside the app; updating from one must
+leave a whole app.
 
 **What it proves.** The real Sparkle, its installer, the replacement in
 /Applications, the relaunch, the page's buttons and the app's menus work
