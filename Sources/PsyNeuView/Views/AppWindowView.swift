@@ -164,6 +164,8 @@ struct AppWindowView: NSViewRepresentable {
         /// Whether the page has finished loading. ⌘, before then is held in
         /// `openSettingsPending` and delivered when it has (#200).
         private var pageLoaded = false
+        /// How many times a page has begun to load: which page this is.
+        private var pageLoads = 0
         private var openSettingsPending = false
         /// Help ▸ Keyboard Shortcuts before the page has loaded, the same way.
         private var openShortcutsPending = false
@@ -407,20 +409,33 @@ struct AppWindowView: NSViewRepresentable {
         private func sendToLoadedPage(_ request: SettingsBridge.PageRequest, _ view: WKWebView) {
             // Flag and event: the page reads the flag when it mounts.
             view.evaluateJavaScript(SettingsBridge.pageCommandScript(request), completionHandler: nil)
-            checkTaken(request, view, until: Date().addingTimeInterval(lateCommandPatience))
+            checkTaken(request, view, load: pageLoads, until: Date().addingTimeInterval(lateCommandPatience))
         }
 
-        private func checkTaken(_ request: SettingsBridge.PageRequest, _ view: WKWebView, until deadline: Date) {
+        private func checkTaken(
+            _ request: SettingsBridge.PageRequest, _ view: WKWebView, load: Int, until deadline: Date
+        ) {
             DispatchQueue.main.asyncAfter(deadline: .now() + min(0.5, lateCommandPatience)) { [weak self, weak view] in
                 guard let self, let view else { return }
-                // Loading again: the next page gets it.
-                guard self.pageLoaded else { self.pageCommandsPending.insert(request); return }
+                // The page has loaded again, and can't say whether it had
+                // taken the command: Restart PsyNeuView, for one, reloads it.
+                // Only the question about restarting to update can be asked
+                // twice without harm; the others end here.
+                guard self.pageLoads == load else {
+                    guard request.command == .restartToUpdate else { return }
+                    if self.pageLoaded { self.sendToLoadedPage(request, view) } else { self.pageCommandsPending.insert(request) }
+                    return
+                }
                 let givingUp = Date() >= deadline
                 view.evaluateJavaScript(
                     SettingsBridge.pageCommandTakenScript(request, givingUp: givingUp)
                 ) { [weak self] taken, _ in
                     guard let self, (taken as? Bool) != true else { return }
-                    if givingUp { self.pageDidNotTake(request) } else { self.checkTaken(request, view, until: deadline) }
+                    if givingUp, self.pageLoads == load {
+                        self.pageDidNotTake(request)
+                    } else {
+                        self.checkTaken(request, view, load: load, until: deadline)
+                    }
                 }
             }
         }
@@ -437,6 +452,7 @@ struct AppWindowView: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             pageLoaded = false
+            pageLoads += 1
             menuState = nil
         }
 
