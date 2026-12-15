@@ -323,7 +323,8 @@ def install_and_set_up(app, candidates):
     if not json.load(open(report)).get("healthy"):
         raise Failed("the first launch didn't come up healthy")
     say(f"PsyNeuView {version} is set up and running")
-    check_signature(f"of {version}, after its first launch")
+    say_start_time(version)
+    check_signature(f"of {version}, after its first launch", required=remembers_clicks())
     # Its one-time offer of a tour covers the page, the update notice included.
     wait("the page", page_is_up, 120)
     try:
@@ -357,6 +358,7 @@ def require_running(version, old_pid):
     say(f"PsyNeuView {version} opened")
     wait("its page", page_is_up, 1200, 3)
     wait("its server", lambda: healthy(), 120, 2)
+    say_start_time(version)
     if default("lastRunAppVersion") != version:
         raise Failed(f"the app that ran says it is {default('lastRunAppVersion')}")
     check_signature(f"of {version}, updated and running")
@@ -366,11 +368,13 @@ def require_running(version, old_pid):
 signature_problems = []
 
 
-def check_signature(when):
+def check_signature(when, required=True):
     """The installed app still matches its signature: nothing in it is missing,
     added or changed. Noted, so the other checks still run; the job fails at
-    the end."""
-    r = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=4", APP], capture_output=True, text=True)
+    the end. Versions up to 0.6.21 broke their own signature at their first
+    launch, so for a published version it is only said: updating from one that
+    is broken must still leave a whole app."""
+    r = subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=1", APP], capture_output=True, text=True)
     if r.returncode == 0:
         say(f"Signature {when}: valid")
         return
@@ -380,7 +384,19 @@ def check_signature(when):
         f.write(f"--- {when}\n{r.stderr}\n")
     for kind, path in changed[:3]:
         say(f"  {kind}: {path}")
-    signature_problems.append(f"{when}: {len(changed)} files differ" if changed else f"{when}: {r.stderr.strip()[-200:]}")
+    if required:
+        signature_problems.append(f"{when}: {len(changed)} files differ" if changed else f"{when}: {r.stderr.strip()[-200:]}")
+
+
+def say_start_time(version):
+    """The app's own record of how long this start took, step by step."""
+    try:
+        with open(f"{HOME}/Library/Logs/PsyNeuView/startup-times.jsonl") as f:
+            last = json.loads(f.read().splitlines()[-1])
+        say(f"Start of {version} took {last['total']:.1f} s ({last['context']}): "
+            + ", ".join(f"{k} {v:.1f}" for k, v in last["steps"].items() if v >= 0.05))
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        say(f"No start time recorded: {e}")
 
 
 def healthy():
@@ -529,6 +545,8 @@ def quit_during_download(feed, offer):
     shot("quit-1-asks")
     press("^Keep downloading$")
     says(r"Downloading \S+…", 20)
+    if not healthy():
+        raise Failed("the server stopped although quitting was called off")
     choose("^Quit PsyNeuView$")
     press("^Quit$", 20)
     wait("PsyNeuView to quit", lambda: not pid(), 60)
