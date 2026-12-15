@@ -45,7 +45,7 @@ final class PageMenuTests: XCTestCase {
         let m = menus()
         XCTAssertEqual(titles(m.file), [
             "New Model…", "Open from Path…", "Open from a Catalog…", "Open Recent", "-", "Import", "-",
-            "Save", "Save a Copy as…", "Save a Version…", "Versions…", "-",
+            "Save", "Save a Copy as…", "Save a Version…", "Versions…", "Start Diary Session…", "Diary…", "-",
             "Lock This Model (View Only)", "Pause Watching for Changes",
         ])
         XCTAssertEqual(titles(try submenu("Import", of: m.file)), ["Model or Project…", "MDF…", "From GitHub Repo…"])
@@ -128,6 +128,29 @@ final class PageMenuTests: XCTestCase {
         open(m.view)
         XCTAssertTrue(try item(.resetModel, in: m).isHidden)
         XCTAssertEqual(try item(.toggleCode, in: m).state, .off)
+    }
+
+    /// The diary's one row: Start, or Stop while a session records.
+    func testTheDiaryRowIsStartOrStop() throws {
+        let m = menus()
+        func diary() -> [String] {
+            open(m.file)
+            return titles(m.file).filter { $0.contains("Diary") }
+        }
+        context = page(["items": ["pnv:menu-diary-start": ["enabled": true], "pnv:menu-diary": ["enabled": true]]])
+        XCTAssertEqual(diary(), ["Start Diary Session…", "Diary…"])
+        XCTAssertTrue(m.validateMenuItem(try item(.diaryStart, in: m)))
+
+        context = page(["items": ["pnv:menu-diary-stop": ["enabled": true], "pnv:menu-diary": ["enabled": true]]])
+        XCTAssertEqual(diary(), ["Stop Diary Session", "Diary…"])
+        m.choose(try item(.diaryStop, in: m))
+        XCTAssertEqual(sent, [.init(command: .diaryStop)])
+
+        // A page from before the diary: there, but greyed out.
+        context = page(["items": ["pnv:menu-save": ["enabled": true]]])
+        XCTAssertEqual(diary(), ["Start Diary Session…", "Diary…"])
+        XCTAssertFalse(m.validateMenuItem(try item(.diaryStart, in: m)))
+        XCTAssertFalse(m.validateMenuItem(try item(.diary, in: m)))
     }
 
     func testRecentModelsAndWalkthroughsAreThePages() throws {

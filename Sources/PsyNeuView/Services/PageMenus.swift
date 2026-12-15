@@ -32,6 +32,9 @@ extension SettingsBridge {
         case saveCopy = "pnv:menu-save-copy"
         case saveVersion = "pnv:menu-save-version"
         case versions = "pnv:menu-versions"
+        case diaryStart = "pnv:menu-diary-start"
+        case diaryStop = "pnv:menu-diary-stop"
+        case diary = "pnv:menu-diary"
         case resetModel = "pnv:menu-reset-model"
         case lockModel = "pnv:menu-lock-model"
         case pauseWatching = "pnv:menu-pause-watching"
@@ -230,6 +233,9 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
         add("Save a Copy as…", .saveCopy, to: file, binding: MenuShortcuts.saveCopy)
         add("Save a Version…", .saveVersion, to: file)
         add("Versions…", .versions, to: file)
+        add("Start Diary Session…", .diaryStart, to: file)
+        add("Stop Diary Session", .diaryStop, to: file)
+        add("Diary…", .diary, to: file)
         add("Reset This Model", .resetModel, to: file)
         file.addItem(.separator())
         add("Lock This Model (View Only)", .lockModel, to: file)
@@ -352,6 +358,12 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
                 // In the page's menu only when they apply; likewise here.
                 item.isHidden = said == nil
                 if command == .resetModel { item.title = said?.title ?? "Reset This Model" }
+            case .diaryStart:
+                // One row, as in the page: Stop takes its place while a
+                // session records.
+                item.isHidden = said == nil && state?.items[.diaryStop] != nil
+            case .diaryStop:
+                item.isHidden = said == nil
             case .lockModel:
                 item.title = said?.title ?? "Lock This Model (View Only)"
             default:
