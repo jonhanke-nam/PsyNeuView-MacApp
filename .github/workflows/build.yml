@@ -30,6 +30,17 @@ jobs:
         run: swift build -c release
       - name: swift test
         run: swift test
+      - name: TEMPORARY crash report
+        if: failure()
+        run: |
+          for f in ~/Library/Logs/DiagnosticReports/*.ips; do echo "== $f"; python3 -c '
+          import json,sys
+          t=open(sys.argv[1]).read().split("\n",1)[1]; d=json.loads(t)
+          print(d.get("asi"), d.get("exception"), d.get("termination"))
+          im=d["usedImages"]
+          for fr in (d.get("lastExceptionBacktrace") or [])[:40]: print(" X", im[fr["imageIndex"]].get("name"), fr.get("symbol"))
+          for fr in d["threads"][d.get("faultingThread",0)]["frames"][:40]: print(" T", im[fr["imageIndex"]].get("name"), fr.get("symbol"))
+          ' "$f"; done
 
       # The release's network retries: what counts as the network, and how
       # often it tries again (#96).
