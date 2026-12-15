@@ -97,6 +97,9 @@ final class UpdateFlow {
         /// End a session stuck unpacking, by removing Sparkle's installer
         /// job. The app itself isn't touched until it quits.
         var stopUnpacking: () -> Void
+        /// The update that was waiting to install can't be any more: its
+        /// installer is gone. True if there was one, and it isn't offered now.
+        var lostWaitingUpdate: () -> Bool = { false }
         /// Remember (or forget, nil) the version being downloaded, so the
         /// next launch can say that it starts over.
         var rememberDownload: (String?) -> Void
@@ -281,6 +284,8 @@ final class UpdateFlow {
     }
 
     func downloadStarted(cancel: @escaping () -> Void) {
+        // Cancelled between Sparkle's question and its download.
+        guard wanted else { return cancel() }
         received = 0
         expected = 0
         enter(.downloading)
@@ -327,8 +332,15 @@ final class UpdateFlow {
             fail(UpdateCheckReport.downloadMessage(error, version: version))
         case .checking:
             if restartWhenReady { fail(UpdateCheckReport.plainMessage(error)) } else { end(.idle) }
-        case .idle, .failed:
-            break  // already said, or a replaced update's session ending (#120)
+        case .idle:
+            // Installing failed after the update was ready: its Restart
+            // button would do nothing. A replaced update's session also ends
+            // with an error (#120); that one wasn't lost.
+            if effects.lostWaitingUpdate() {
+                fail("PsyNeuView \(version ?? "") had downloaded, but it can't be installed now. Try again to download it.")
+            }
+        case .failed:
+            break  // already said
         }
     }
 

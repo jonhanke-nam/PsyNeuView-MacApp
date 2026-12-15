@@ -338,6 +338,20 @@ final class StagedUpdateController {
         return true
     }
 
+    /// Sparkle's installer stopped, so the waiting update can't install
+    /// (#130): stop offering it. False when there is none, or when the app
+    /// itself is removing it for a newer one (#120).
+    func lost() -> Bool {
+        guard let staged, replacing == nil, !withdrawing, !quitting else { return false }
+        effects.log("App update \(staged.version) was waiting to install, but its installer stopped.")
+        self.staged = nil
+        installHandler = nil
+        releaseSession = nil
+        installRequested = false
+        onChange?(staged, false)
+        return true
+    }
+
     /// What a check the person asked for (Check for App Updates…) found,
     /// in words they can read, and whether Restart to update is on offer.
     struct Answer: Equatable {

@@ -16,6 +16,7 @@ final class UpdateFlowTests: XCTestCase {
         var starts = 0
         var stops = 0
         var ticking = false
+        var waiting = false
         var remembered: String?
         var logs: [String] = []
         var cancels = 0
@@ -34,6 +35,7 @@ final class UpdateFlowTests: XCTestCase {
             sessionInProgress: { w.busy },
             downloadsWithoutAsking: { w.automatic },
             stopUnpacking: { w.stops += 1 },
+            lostWaitingUpdate: { defer { w.waiting = false }; return w.waiting },
             rememberDownload: { w.remembered = $0 },
             setTicking: { w.ticking = $0 },
             log: { w.logs.append($0) }))
@@ -440,7 +442,51 @@ final class UpdateFlowTests: XCTestCase {
         XCTAssertEqual(flow.progress.state, .idle)
     }
 
+    /// The installer stopped after the update was ready: Restart to update
+    /// would do nothing, so say so and offer to download it again.
+    func testAnUpdateThatCanNoLongerInstallSaysSo() {
+        let w = World()
+        let flow = make(w)
+        startDownload("0.6.22", flow, w)
+        finish(flow, w)
+        w.waiting = true
+        flow.failed(NSError(domain: UpdateCheckReport.sparkleErrorDomain, code: 4005))
+        XCTAssertEqual(flow.progress.state, .failed)
+        XCTAssertTrue(flow.progress.message!.contains("can't be installed"))
+        w.busy = false
+        flow.sessionEnded()
+        flow.retry()
+        XCTAssertEqual(w.starts, 1)
+    }
+
+    /// Cancel landing between Sparkle's question and its download.
+    func testACancelJustBeforeTheDownloadStartsStopsIt() {
+        let w = World()
+        w.automatic = false
+        let flow = make(w)
+        flow.requestInstall()
+        find("0.6.22", flow, w)
+        XCTAssertEqual(w.choices, [.install])
+        flow.cancelRestart()
+        flow.downloadStarted { w.cancels += 1 }
+        XCTAssertEqual(w.cancels, 1)
+        XCTAssertEqual(flow.progress.state, .idle)
+        XCTAssertNil(w.remembered)
+    }
+
     // MARK: Quitting
+
+    /// Keep downloading leaves the app running, so quitting must not have
+    /// stopped the server already (a text check, like MenuParityTests).
+    func testTheServerStopsOnlyOnceQuittingIsCertain() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/PsyNeuView/AppDelegate.swift")
+        let app = try String(contentsOf: url, encoding: .utf8)
+        XCTAssertEqual(app.components(separatedBy: "stopAllSync()").count - 1, 1)
+        let end = try XCTUnwrap(app.range(of: "func applicationWillTerminate("))
+        XCTAssertTrue(app[end.upperBound...].prefix(200).contains("processManager.stopAllSync()"))
+    }
 
     func testTheDownloadIsRememberedUntilItIsDone() {
         let w = World()

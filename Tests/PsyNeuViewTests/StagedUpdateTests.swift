@@ -323,6 +323,22 @@ final class StagedUpdateTests: XCTestCase {
         XCTAssertEqual(released, 1)
     }
 
+    /// Its installer stopped by itself: no longer offered. Not so while the
+    /// app is removing it for a newer one.
+    func testAWaitingUpdateWhoseInstallerStoppedIsNoLongerOffered() {
+        let world = World()
+        let (c, page) = make(world)
+        XCTAssertFalse(c.lost())
+        c.didStage(found("0.6.21-rc2")) {}
+        XCTAssertTrue(c.lost())
+        XCTAssertFalse(page.ready)
+        XCTAssertFalse(c.hasStaged)
+        c.didStage(found("0.6.21-rc2")) {}
+        c.checkWhileStaged(reason: "hourly check")
+        world.feedRequests[0].done(Self.feed([("0.6.21-rc3", "candidates")]))
+        XCTAssertFalse(c.lost())
+    }
+
     /// When the older update can't be removed, the app hears that it is still
     /// ready, so a restart asked for meanwhile goes ahead (#130).
     func testAFailedRemovalSaysTheUpdateIsStillReady() {
