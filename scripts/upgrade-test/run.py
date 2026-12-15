@@ -357,8 +357,22 @@ def require_running(version, old_pid):
     wait("its server", lambda: healthy(), 120, 2)
     if default("lastRunAppVersion") != version:
         raise Failed(f"the app that ran says it is {default('lastRunAppVersion')}")
-    run("codesign", "--verify", "--strict", APP)
-    shot("upgraded")
+    require_whole_app()
+    shot(f"upgraded-to-{version}")
+
+
+def require_whole_app():
+    """Nothing of the installed app is missing or changed. Python's compiled
+    files are written into the bundled runtime as it runs, so they are counted
+    and said, not failed."""
+    r = subprocess.run(["codesign", "--verify", "--strict", "--verbose=4", APP], capture_output=True, text=True)
+    if r.returncode == 0:
+        return
+    differences = re.findall(r"^file (added|modified|missing): (.*)$", r.stderr, re.M)
+    real = [d for d in differences if not (d[0] == "added" and d[1].endswith(".pyc"))]
+    if real or not differences:
+        raise Failed(f"the installed app isn't whole: {real[:5] or r.stderr[-400:]}")
+    say(f"The app is whole, apart from {len(differences)} compiled Python files written while it ran")
 
 
 def healthy():
