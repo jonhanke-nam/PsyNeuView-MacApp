@@ -269,9 +269,10 @@ final class PageExportTests: XCTestCase {
     }
 
     /// The panel itself, as a sheet on a window. On CI only: it is a real
-    /// window, and a test never opens one on somebody's screen. Not async:
-    /// the panel runs the run loop itself, which Swift's task allocator
-    /// aborts on ("freed pointer was not the last allocation").
+    /// window, and a test never opens one on somebody's screen. macOS doesn't
+    /// let a program press the panel's own Save (`ok` throws "not
+    /// implemented"), so the sheet is ended with Save's answer instead. Not
+    /// async, because an AppKit exception inside a Swift task aborts the run.
     func testTheSavePanelOffersTheNameAndSavesThere() throws {
         guard ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" else {
             throw XCTSkip("opens a window; runs on CI")
@@ -296,7 +297,7 @@ final class PageExportTests: XCTestCase {
             XCTAssertEqual(panel.nameFieldStringValue, name)
             panel.directoryURL = folder
             _ = spin(1) { false }
-            panel.ok(nil)
+            window.endSheet(panel, returnCode: .OK)
             XCTAssertTrue(spin { self.spinJS("outcome") is String }, "no outcome for \(name)")
             let out = spinJS("outcome") as? String ?? ""
             XCTAssertTrue(out.contains("\"name\":\"\(name)\""), out)
