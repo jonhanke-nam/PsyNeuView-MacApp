@@ -322,6 +322,12 @@ def install_and_set_up(app, candidates):
     if not json.load(open(report)).get("healthy"):
         raise Failed("the first launch didn't come up healthy")
     say(f"PsyNeuView {version} is set up and running")
+    # Its one-time offer of a tour covers the page, the update notice included.
+    wait("the page", page_is_up, 120)
+    try:
+        press("^No thanks$", 30)
+    except Failed:
+        say("No tour was offered")
     api("/api/settings/autosave", AUTOSAVE)
     quit_app()
     os.makedirs(os.path.dirname(MODEL), exist_ok=True)
@@ -580,15 +586,16 @@ def main():
     if a.keys == "test":
         private, public = run(os.path.join(WORK, "edkey"), "new").split()
         rekey(old, public, a.old_version)
-    upcoming = a.new_version
+    upcoming, last = a.new_version, info(old)["CFBundleShortVersionString"]
 
     def offer():
         """The next version to offer, packed and signed."""
-        nonlocal upcoming
+        nonlocal upcoming, last
         if a.keys == "real":
             return item(new, shutil.copy(a.new, files), a.signature)
-        rekey(new, public, upcoming or next_version(info(new)["CFBundleShortVersionString"]))
+        last = upcoming or next_version(last)
         upcoming = None
+        rekey(new, public, last)
         dmg = package(new, files)
         return item(new, dmg, run(os.path.join(WORK, "edkey"), "sign", dmg, stdin=private))
 
