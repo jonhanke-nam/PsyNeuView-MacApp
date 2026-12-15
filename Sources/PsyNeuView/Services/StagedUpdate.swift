@@ -276,6 +276,9 @@ final class StagedUpdateController {
     private(set) var staged: AppUpdateWatch.Found?
     /// Sparkle's handler that installs it and relaunches now.
     private var installHandler: (() -> Void)?
+    /// Ends a Sparkle session that only found this update already waiting
+    /// (#130). Removing the installer doesn't end that one.
+    private var releaseSession: (() -> Void)?
     /// Restart to update was chosen: nothing may withdraw the update now.
     private(set) var installRequested = false
     /// The app is quitting: no new withdraw may start.
@@ -304,9 +307,10 @@ final class StagedUpdateController {
     var hasStaged: Bool { staged != nil && installHandler != nil && replacing == nil && !withdrawing }
 
     /// Sparkle says an update is downloaded and installs on quit.
-    func didStage(_ found: AppUpdateWatch.Found, install: @escaping () -> Void) {
+    func didStage(_ found: AppUpdateWatch.Found, install: @escaping () -> Void, release: (() -> Void)? = nil) {
         staged = found
         installHandler = install
+        releaseSession = release
         replacing = nil
         effects.log(StagedUpdate.logLine(
             reason: "download finished", running: running, staged: found.version,
@@ -331,6 +335,20 @@ final class StagedUpdateController {
         installRequested = true
         effects.log("Restarting to install app update \(staged.version) (you asked).")
         installHandler()
+        return true
+    }
+
+    /// Sparkle's installer stopped, so the waiting update can't install
+    /// (#130): stop offering it. False when there is none, or when the app
+    /// itself is removing it for a newer one (#120).
+    func lost() -> Bool {
+        guard let staged, replacing == nil, !withdrawing, !quitting else { return false }
+        effects.log("App update \(staged.version) was waiting to install, but its installer stopped.")
+        self.staged = nil
+        installHandler = nil
+        releaseSession = nil
+        installRequested = false
+        onChange?(staged, false)
         return true
     }
 
@@ -397,11 +415,15 @@ final class StagedUpdateController {
             guard ok else {
                 self.replacing = nil
                 self.log(reason, found: newer, action: .couldNotReplace(why))
+                // Still there: a restart asked for meanwhile can go ahead (#130).
+                self.onChange?(staged, true)
                 return
             }
             self.log(reason, found: newer, action: .replaced)
             self.staged = nil
             self.installHandler = nil
+            self.releaseSession?()
+            self.releaseSession = nil
             // The page names the newer version, not yet downloaded.
             self.onChange?(AppUpdateWatch.Found(
                 version: item.version, releaseNotesURL: item.releaseNotesURL,

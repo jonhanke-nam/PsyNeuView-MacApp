@@ -117,6 +117,7 @@ final class Preferences {
     private static let lastRunAppVersionKey = "lastRunAppVersion"
     private static let foundUpdateVersionKey = "foundUpdateVersion"
     private static let foundUpdateNotesKey = "foundUpdateNotesURL"
+    private static let downloadingUpdateKey = "downloadingUpdateVersion"
 
     var repoPath: URL? {
         didSet { save() }
@@ -174,6 +175,11 @@ final class Preferences {
         didSet { save() }
     }
     var foundUpdateNotesURL: String {
+        didSet { save() }
+    }
+    /// The app update being downloaded, empty when none is (#130). Still set
+    /// at launch, the last run ended before it finished, so it starts over.
+    var downloadingUpdateVersion: String {
         didSet { save() }
     }
     /// The PsyNeuView branch to track. Defaults to "devel" (the active,
@@ -294,6 +300,7 @@ final class Preferences {
         self.lastRunAppVersion = defaults.string(forKey: Self.lastRunAppVersionKey) ?? ""
         self.foundUpdateVersion = defaults.string(forKey: Self.foundUpdateVersionKey) ?? ""
         self.foundUpdateNotesURL = defaults.string(forKey: Self.foundUpdateNotesKey) ?? ""
+        self.downloadingUpdateVersion = defaults.string(forKey: Self.downloadingUpdateKey) ?? ""
         // Absent means a fresh install, which should get the bundled app.
         self.useBundledApp = defaults.object(forKey: Self.useBundledAppKey) as? Bool ?? true
         self.branch = defaults.string(forKey: Self.branchKey) ?? "devel"
@@ -323,6 +330,7 @@ final class Preferences {
         defaults.set(lastRunAppVersion, forKey: Self.lastRunAppVersionKey)
         defaults.set(foundUpdateVersion, forKey: Self.foundUpdateVersionKey)
         defaults.set(foundUpdateNotesURL, forKey: Self.foundUpdateNotesKey)
+        defaults.set(downloadingUpdateVersion, forKey: Self.downloadingUpdateKey)
         defaults.set(useBundledApp, forKey: Self.useBundledAppKey)
         defaults.set(branch, forKey: Self.branchKey)
         defaults.set(pnlSource.rawValue, forKey: Self.pnlSourceKey)

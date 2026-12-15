@@ -91,3 +91,5 @@ jobs:
           # uv too, or this checks the pip fallback rather than what ships. (#94)
           make uv-runtime
           ./scripts/verify-bundled-install.sh --quick
+          # Inside the app, a file Python writes breaks the signature (#130).
+          ./scripts/check-python-writes-nothing.sh

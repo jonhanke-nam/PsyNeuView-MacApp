@@ -6,7 +6,8 @@ import WebKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var devMenu: NSMenu!
-    private var viewMenu: NSMenu?
+    /// The File, Edit, View and Tutorials menus, which mirror the page's (#110).
+    private let pageMenus = PageMenus()
     /// The two App-menu update items, retitled each time the menu opens so
     /// each shows what it acts on. (#167)
     private var appUpdateItem: NSMenuItem?
@@ -62,13 +63,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The app is the only scheduler (#81): before Sparkle starts, its own
     /// scheduled check is switched off, so it never opens its modal alert on
     /// its own timer. The app's launch and hourly checks ask instead.
-    private lazy var sparkleUpdater: SPUStandardUpdaterController = {
+    private lazy var sparkleUpdater: AppUpdater = {
         if AppIdentity.current.updatesEnabled {
             appChecksForUpdates = AppUpdateWatch.takeOverScheduling(defaults: .standard)
         }
-        return SPUStandardUpdaterController(
-            startingUpdater: AppIdentity.current.updatesEnabled,
-            updaterDelegate: appUpdateObserver, userDriverDelegate: nil)
+        let updater = AppUpdater(
+            startingUpdater: AppIdentity.current.updatesEnabled, updaterDelegate: appUpdateObserver)
+        if let error = updater.startError {
+            logCollector.add("App updates are off: the updater couldn't start (\(error.localizedDescription)).", source: .system)
+        }
+        return updater
     }()
 
     /// Whether the app looks for updates on its own, at launch and hourly
@@ -82,6 +86,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The downloaded update waiting to install on quit, and replacing it
     /// with a newer one (#120). Nil in the test app.
     private var stagedUpdate: StagedUpdateController?
+    /// The update being downloaded, and what the person asked for (#130).
+    private var updateFlow: UpdateFlow?
+    private var updateFlowTimer: Timer?
+    /// A short alert said that the update is downloading, because the page
+    /// doesn't (an older PsyNeuView): a failure is said the same way.
+    private var saidDownloadNatively = false
     /// Why the last Sparkle check ran, for the line that logs what it found.
     private var lastCheckReason = "check"
 
@@ -182,21 +192,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Not while an update waits: Sparkle refuses then (#120).
             guard !self.sparkleUpdater.updater.sessionInProgress else { return }
             self.lastCheckReason = "release candidates turned \(self.preferences.receiveReleaseCandidates ? "on" : "off")"
-            self.sparkleUpdater.updater.checkForUpdateInformation()
+            self.sparkleUpdater.checkQuietly()
         }
         settingsHost.onInstallAppUpdate = { [weak self] in
-            guard let self else { return }
-            // Downloaded already (#120): install it; Sparkle can't be asked
-            // while its update waits.
-            if self.stagedUpdate?.installNow() == true { return }
-            if self.sparkleUpdater.updater.sessionInProgress {
-                self.logCollector.add(
-                    "Install app update: Sparkle is still checking or downloading; it says when it's ready.",
-                    source: .system)
-                return
-            }
-            self.sparkleUpdater.checkForUpdates(nil)
+            self?.installAndRestart()
+            self?.sayNativelyIfThePageCannot()
         }
+        settingsHost.onUpdateStep = { [weak self] step in self?.performUpdateStep(step) }
+        settingsHost.onDismissUpdateFailure = { [weak self] in self?.updateFlow?.dismissFailure() }
         // The page's own controls for native menu items (#121): each runs
         // the method its menu item runs, nothing new.
         settingsHost.log = { [weak self] line in self?.logCollector.add(line, source: .system) }
@@ -244,7 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // A check the person asked for says what it found (#739).
                 self.checkReporter.heard(
                     found: found, running: AppUpdateWatch.runningVersion,
-                    downloads: self.sparkleUpdater.updater.automaticallyDownloadsUpdates)
+                    downloads: self.updateFlow?.downloadsWhatItFinds ?? false)
                 guard host.foundAppUpdate != found else { return }
                 host.foundAppUpdate = found
                 // Every open window's page hears it, as after any setting change.
@@ -255,7 +258,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // A check the person asked for that stopped with an error (#739).
         appUpdateObserver.onError = { [weak self] error in
-            MainActor.assumeIsolated { self?.checkReporter.heard(error: error) }
+            MainActor.assumeIsolated {
+                // A replaced update's session ends with an error (#120): not news.
+                guard self?.stagedUpdate?.replacing == nil else { return }
+                self?.checkReporter.heard(error: error)
+            }
         }
         pagePreferences.log = { [weak self] line in self?.logCollector.add(line, source: .system) }
         configureProblemReport()
@@ -493,8 +500,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// feed, held to `StagedUpdate.preQuitBudget` (3 s), so an older
     /// download never installs when a newer version is out. Nothing else
     /// waits: without a waiting update the app quits at once.
+    ///
+    /// Quitting while an update downloads loses the download (#130), so it
+    /// asks first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let staged = stagedUpdate, !staged.installRequested else { return .terminateNow }
+        guard quitsDuringDownload() else { return .terminateCancel }
         // Sparkle's installer is being removed: let that finish (it has its
         // own short limit), since the installer starts when the app quits.
         if staged.withdrawing {
@@ -519,12 +530,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func zoomOut() { WindowZoom.store(WindowZoom.zoomedOut(WindowZoom.stored())) }
     @objc func zoomActualSize() { WindowZoom.store(WindowZoom.reset) }
 
-    /// "Actual Size (125%)" while zoomed, so the menu says where you are.
+    /// "Reset Window Zoom (125%)" while zoomed, so the menu says where you are.
+    /// Not "Actual Size": that is the graph's, ⌘0, as in the page's View menu.
     private func refreshViewMenu(_ menu: NSMenu) {
         let level = WindowZoom.stored()
         for item in menu.items where item.action == #selector(zoomActualSize) {
             item.title = level == WindowZoom.reset
-                ? "Actual Size" : "Actual Size (\(WindowZoom.percentLabel(level)))"
+                ? "Reset Window Zoom" : "Reset Window Zoom (\(WindowZoom.percentLabel(level)))"
         }
     }
 
@@ -546,7 +558,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupMainMenu() {
-        let mainMenu = NSMenu()
+        let mainMenu = MainMenu()
+        mainMenu.pageMenus = pageMenus
+        pageMenus.context = { [weak self] in self?.pageMenuContext() ?? PageMenus.Context() }
+        pageMenus.send = { [weak self] in self?.choosePageItem($0) }
+        pageMenus.willShow = { [weak self] menu in self?.refreshViewMenu(menu) }
 
         // App menu. Item for item the page's PsyNeuView ▾ (PsyNeuView#729,
         // owner 2026-12-11): About, Check for Updates…, Settings…, a divider,
@@ -589,7 +605,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenu.addItem(.separator())
         // The page asks about unsaved changes first, then has the app restart
         // (#121's restartPsyNeuView); with no page, the app restarts directly.
-        addItem(to: appMenu, title: "Restart PsyNeuView", action: #selector(restartPsyNeuViewFromMenu))
+        addItem(to: appMenu, title: "Restart PsyNeuView", action: #selector(restartPsyNeuViewFromMenu),
+                binding: MenuShortcuts.restartServices)
         addItem(to: appMenu, title: "Restart Model Engine", action: #selector(restartModelEngineFromMenu))
 
         // The checkout update is a developer item (#214): checkouts are pulled
@@ -628,83 +645,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
-        // File menu
-        let fileMenu = NSMenu(title: "File")
-        addItem(to: fileMenu, title: "New Window", action: #selector(showAppWindow), binding: MenuShortcuts.newWindow)
+        // File, Edit, View and Tutorials mirror the page's menus and run its
+        // commands (#110): PageMenus builds and refreshes them. Only what a Mac
+        // app does itself is added here: its windows, and their zoom.
+        let fileMenu = pageMenus.file
         fileMenu.addItem(.separator())
+        addItem(to: fileMenu, title: "New Window", action: #selector(showAppWindow), binding: MenuShortcuts.newWindow)
         addItem(to: fileMenu, title: "Close Window", action: #selector(NSWindow.performClose(_:)), binding: MenuShortcuts.closeWindow)
-        let fileMenuItem = NSMenuItem()
-        fileMenuItem.submenu = fileMenu
-        mainMenu.addItem(fileMenuItem)
 
-        // Edit menu. The app had none, so Cut/Copy/Paste/Select All appeared
-        // nowhere a Mac user looks for them — and Cmd+X was worse than missing,
-        // because the Services menu had claimed it (#123).
-        //
-        // nil targets on purpose: these travel the responder chain to whatever
-        // is focused, which for us is the WKWebView. Hard-wiring them to a
-        // target would break the moment focus moved.
-        // No Undo/Redo here, deliberately. PsyNeuView implements undo across the
-        // whole model — source, nodes, edges, layout — in its own history store,
-        // and takes over Cmd+Z inside the code editor on purpose. A menu item
-        // would match the key first and hand it to the web view as *text* undo,
-        // which would silently replace model undo with something much smaller.
-        let editMenu = NSMenu(title: "Edit")
-        addItem(to: editMenu, title: "Cut", action: #selector(NSText.cut(_:)), binding: MenuShortcuts.cut)
-        addItem(to: editMenu, title: "Copy", action: #selector(NSText.copy(_:)), binding: MenuShortcuts.copy)
-        addItem(to: editMenu, title: "Paste", action: #selector(NSText.paste(_:)), binding: MenuShortcuts.paste)
-        addItem(to: editMenu, title: "Select All",
-                action: #selector(NSText.selectAll(_:)), binding: MenuShortcuts.selectAll)
-        let editMenuItem = NSMenuItem()
-        editMenuItem.submenu = editMenu
-        mainMenu.addItem(editMenuItem)
-
-        // View menu: zoom the whole app window (#178). Everything in it is web
-        // content, so one page zoom enlarges the toolbar, panels and tutorial
-        // bar together. The About window keeps its own zoom: its key monitor
-        // sees these keys first while it is the key window.
-        let viewMenu = NSMenu(title: "View")
-        viewMenu.delegate = self
-        addItem(to: viewMenu, title: "Actual Size", action: #selector(zoomActualSize), binding: MenuShortcuts.actualSize)
+        // Zoom the whole app window (#178). Everything in it is web content, so
+        // one page zoom enlarges the toolbar, panels and tutorial bar together.
+        // The About window keeps its own zoom: its key monitor sees these keys
+        // first while it is the key window.
+        let viewMenu = pageMenus.view
+        viewMenu.addItem(.separator())
         addItem(to: viewMenu, title: "Zoom In", action: #selector(zoomIn), binding: MenuShortcuts.zoomIn)
         // ⌘= as well, hidden: the same physical key as ⌘+ without Shift.
         let unshifted = addItem(to: viewMenu, title: "Zoom In", action: #selector(zoomIn), binding: MenuShortcuts.zoomInUnshifted)
         unshifted.isHidden = true
         unshifted.allowsKeyEquivalentWhenHidden = true
         addItem(to: viewMenu, title: "Zoom Out", action: #selector(zoomOut), binding: MenuShortcuts.zoomOut)
-        self.viewMenu = viewMenu
-        let viewMenuItem = NSMenuItem()
-        viewMenuItem.submenu = viewMenu
-        mainMenu.addItem(viewMenuItem)
+        addItem(to: viewMenu, title: "Reset Window Zoom", action: #selector(zoomActualSize), binding: MenuShortcuts.actualSize)
 
-        // Tutorials, as in the page's menu bar (PsyNeuView#729): it opens the
-        // page's own Tutorials menu, where the walkthroughs are. Listing them
-        // here natively is MacApp#110's.
-        let tutorialsMenu = NSMenu(title: "Tutorials")
+        // Tutorials opens the page's own menu, and below it lists the
+        // walkthroughs the page has, by section.
+        let tutorialsMenu = pageMenus.tutorials
         addItem(to: tutorialsMenu, title: "Tutorials and Walkthroughs…", action: #selector(showTutorials))
-        let tutorialsMenuItem = NSMenuItem()
-        tutorialsMenuItem.submenu = tutorialsMenu
-        mainMenu.addItem(tutorialsMenuItem)
+        pageMenus.finishTutorials()
 
-        // Services menu
-        let servicesMenu = NSMenu(title: "Services")
-        // Cmd+Ctrl rather than bare Cmd (#123). These took Cmd+S, Cmd+X and
-        // Cmd+R — Save, Cut and Reload everywhere else on the platform — and the
-        // main menu matches key equivalents before the WKWebView sees them, so
-        // cutting a line of Python stopped the backend and saving a model
-        // started services instead.
-        //
-        // They are deliberate, infrequent actions; a two-modifier chord suits
-        // them. Stop Services keeps none at all: it is the destructive one, it
-        // is never urgent, and a stray keystroke should not be able to reach it.
-        addItem(to: servicesMenu, title: "Start Services",
-                action: #selector(startServices), binding: MenuShortcuts.startServices)
-        addItem(to: servicesMenu, title: "Stop Services", action: #selector(stopServices))
-        addItem(to: servicesMenu, title: "Restart Services",
-                action: #selector(restartServices), binding: MenuShortcuts.restartServices)
-        let servicesMenuItem = NSMenuItem()
-        servicesMenuItem.submenu = servicesMenu
-        mainMenu.addItem(servicesMenuItem)
+        for menu in [fileMenu, pageMenus.edit, viewMenu, tutorialsMenu] {
+            let item = NSMenuItem()
+            item.submenu = menu
+            mainMenu.addItem(item)
+        }
 
         // Development menu. The dynamic parts — Developer-mode entries and the
         // running backend port — are rebuilt on open (#43), but the fixed items
@@ -720,7 +693,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Window menu
         let windowMenu = NSMenu(title: "Window")
+        // The standard items, and macOS lists the open windows under them.
+        // Windows are the Mac's own; the page has no menu for them.
         addItem(to: windowMenu, title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), binding: MenuShortcuts.minimize)
+        addItem(to: windowMenu, title: "Zoom", action: #selector(NSWindow.performZoom(_:)))
+        windowMenu.addItem(.separator())
+        addItem(to: windowMenu, title: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)))
+        NSApp.windowsMenu = windowMenu
         let windowMenuItem = NSMenuItem()
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
@@ -791,7 +770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self, let host = self.settingsHost else { return }
             host.foundAppUpdate = found
             // Restart to update installs the waiting update, and only it.
-            host.installNow = ready ? { [weak self] in self?.stagedUpdate?.installNow() } : nil
+            host.installNow = ready ? { [weak self] in self?.installWaitingUpdate() } : nil
             if let found {
                 self.preferences.foundUpdateVersion = found.version
                 self.preferences.foundUpdateNotesURL = found.releaseNotesURL ?? ""
@@ -803,14 +782,222 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 center.post(name: AppSettingsHost.updateReady, object: nil,
                             userInfo: ["version": found.version])
                 self.checkReporter.heardReady(version: found.version)
+                // Install and restart was chosen while it downloaded (#130).
+                if self.updateFlow?.restartWhenReady == true {
+                    self.updateFlow?.restartHandled()
+                    self.askToRestartToUpdate()
+                }
             }
         }
-        appUpdateObserver.onReadyToInstall = { [weak self] found, install in
+        configureUpdateFlow()
+    }
+
+    // MARK: - Downloading an update (#130)
+
+    /// The download the page shows, can wait on and can cancel: `UpdateFlow`
+    /// with the real effects.
+    private func configureUpdateFlow() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.psyneuview.macapp"
+        let interrupted = preferences.downloadingUpdateVersion
+        if !interrupted.isEmpty {
+            logCollector.add(
+                "The download of app update \(interrupted) didn't finish before PsyNeuView quit; it starts over.",
+                source: .system)
+            preferences.downloadingUpdateVersion = ""
+        }
+        let flow = UpdateFlow(interrupted: interrupted, effects: UpdateFlow.Effects(
+            startCheck: { [weak self] in self?.runUpdateCheck(reason: "Install and restart", askedByPerson: true) },
+            refusal: { [weak self] in
+                self?.preferences.githubConnection == false
+                    ? "App updates come from GitHub, so the update wasn't downloaded. " + AppUpdateWatch.githubOffMessage : nil
+            },
+            sessionInProgress: { [weak self] in self?.sparkleUpdater.updater.sessionInProgress ?? true },
+            downloadsWithoutAsking: { [weak self] in self?.downloadsWithoutAsking ?? false },
+            stopUnpacking: { [weak self] in
+                StagedUpdateSystem.withdrawInstaller(
+                    label: StagedUpdate.installerJobLabel(bundleIdentifier: bundleID),
+                    timeout: StagedUpdate.withdrawTimeout) { ok, why in
+                        if !ok { self?.logCollector.add("App update: \(why).", source: .system) }
+                    }
+            },
+            lostWaitingUpdate: { [weak self] in self?.stagedUpdate?.lost() ?? false },
+            rememberDownload: { [weak self] in self?.preferences.downloadingUpdateVersion = $0 ?? "" },
+            setTicking: { [weak self] on in self?.setUpdateFlowTicking(on) },
+            log: { [weak self] line in self?.logCollector.add(line, source: .system) }))
+        flow.onChange = { [weak self] progress in
             guard let self else { return }
-            MainActor.assumeIsolated {
-                self.stagedUpdate?.didStage(found, install: install)
+            self.settingsHost.progress = progress
+            NotificationCenter.default.post(
+                name: AppSettingsHost.updateProgress, object: nil, userInfo: ["detail": progress.bridgeValue])
+            // The page didn't show the download, so it won't show this either.
+            if self.saidDownloadNatively, progress.state == .failed {
+                DispatchQueue.main.async { self.showDownloadNatively() }
+            }
+            if progress.state == .idle { self.saidDownloadNatively = false }
+        }
+        flow.onReady = { [weak self] version, install, release in
+            guard let self else { return }
+            let known = self.settingsHost.foundAppUpdate
+            self.stagedUpdate?.didStage(
+                known?.version == version ? known! : AppUpdateWatch.Found(version: version),
+                install: install, release: release)
+        }
+        updateFlow = flow
+        sparkleUpdater.driver.flow = flow
+        appUpdateObserver.onSessionEnded = { [weak self] in
+            MainActor.assumeIsolated { self?.updateFlow?.sessionEnded() }
+        }
+        appUpdateObserver.showsReleaseNotes = { [weak self] in
+            MainActor.assumeIsolated { self?.sparkleUpdater.driver.quiet == false }
+        }
+    }
+
+    /// Automatic install is on, and replacing the app needs no password: one
+    /// would be asked for in the middle of whatever the person is doing.
+    private var downloadsWithoutAsking: Bool {
+        sparkleUpdater.updater.automaticallyDownloadsUpdates && !AppReplacement.needsPassword()
+    }
+
+    private func setUpdateFlowTicking(_ on: Bool) {
+        guard on != (updateFlowTimer != nil) else { return }
+        updateFlowTimer?.invalidate()
+        updateFlowTimer = nil
+        guard on else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateFlow?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        updateFlowTimer = timer
+    }
+
+    /// Install and restart, from the notice, Settings or a menu. Downloaded
+    /// already: asks about unsaved work and restarts. Otherwise it joins the
+    /// download under way, or starts one, and restarts after it.
+    private func installAndRestart() {
+        if stagedUpdate?.hasStaged == true { return askToRestartToUpdate() }
+        // Sparkle's own window is doing it: bring that forward.
+        if sparkleUpdater.showsSparkleWindow { return sparkleUpdater.checkForUpdates(nil) }
+        updateFlow?.requestInstall()
+    }
+
+    /// The app menu's update item, and the page's Cancel and Try again.
+    private func performUpdateStep(_ step: UpdateMenuTitles.UpdateStep) {
+        switch step {
+        case .restart, .install, .restartWhenReady: installAndRestart()
+        case .cancelRestart: updateFlow?.cancelRestart()
+        case .retry: updateFlow?.retry()
+        }
+    }
+
+    /// The update is ready and the person asked to restart: the page asks
+    /// about unsaved work first, then calls `installAndRelaunch`. Without a
+    /// page that can, the app asks.
+    private func askToRestartToUpdate() {
+        routeToPage(.init(command: .restartToUpdate)) { nativePageCommand(.restartToUpdate) }
+    }
+
+    private func askToRestartToUpdateNatively() {
+        guard let version = stagedUpdate?.staged?.version, stagedUpdate?.hasStaged == true else { return }
+        let alert = NSAlert()
+        alert.messageText = "Restart to update to \(version)?"
+        alert.informativeText = "PsyNeuView \(version) has downloaded. Save your work first: "
+            + "PsyNeuView closes, updates and opens again."
+        alert.addButton(withTitle: "Restart to update")
+        alert.addButton(withTitle: "Later")
+        if alert.runModal() == .alertFirstButtonReturn { installWaitingUpdate() }
+    }
+
+    /// Install the waiting update and relaunch. The window that asked has
+    /// dealt with its own unsaved work; any other window is asked about here.
+    private func installWaitingUpdate() {
+        let front = frontmostAppWebView()
+        let others = appWebViews().filter { $0 !== front }
+        guard !others.isEmpty else { _ = stagedUpdate?.installNow(); return }
+        let group = DispatchGroup()
+        var unsaved = 0
+        for view in others {
+            group.enter()
+            view.evaluateJavaScript(SettingsBridge.unsavedWorkScript) { result, _ in
+                if result as? Bool == true { unsaved += 1 }
+                group.leave()
             }
         }
+        group.notify(queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                if unsaved > 0 {
+                    let alert = NSAlert()
+                    alert.messageText = "Another PsyNeuView window has unsaved changes"
+                    alert.informativeText = "Restarting closes every window, and those changes would be lost."
+                    alert.addButton(withTitle: "Cancel")
+                    alert.addButton(withTitle: "Restart anyway")
+                    guard alert.runModal() == .alertSecondButtonReturn else { return }
+                }
+                _ = self?.stagedUpdate?.installNow()
+            }
+        }
+    }
+
+    /// A page from before #130 shows no progress, so its Install and restart
+    /// would look ignored: say what is happening here instead.
+    private func sayNativelyIfThePageCannot() {
+        guard let flow = updateFlow, flow.restartWhenReady, let view = frontmostAppWebView() else { return }
+        view.evaluateJavaScript(SettingsBridge.updateProgressScript(flow.progress.bridgeValue)) { [weak self] shown, _ in
+            guard shown as? Bool != true else { return }
+            self?.saidDownloadNatively = true
+            self?.showDownloadNatively()
+        }
+    }
+
+    /// A download in words, with its one step, for when no page shows it.
+    private func showDownloadNatively() {
+        guard let progress = updateFlow?.progress, progress.state != .idle else { return }
+        let alert = NSAlert()
+        let what = progress.version.map { "PsyNeuView \($0)" } ?? "The update"
+        let done = progress.percent.map { " (\($0)% so far)" } ?? ""
+        switch progress.state {
+        case .failed:
+            alert.messageText = "The update didn't download"
+            alert.informativeText = progress.message ?? ""
+            alert.addButton(withTitle: "Try again")
+            alert.addButton(withTitle: "OK")
+            if alert.runModal() == .alertFirstButtonReturn { updateFlow?.retry() } else { updateFlow?.dismissFailure() }
+        case _ where progress.restartWhenReady:
+            alert.messageText = "PsyNeuView will restart when the update has downloaded"
+            alert.informativeText = "\(what) is downloading\(done). You'll be asked about your work before it restarts."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel the restart")
+            if alert.runModal() == .alertSecondButtonReturn { updateFlow?.cancelRestart() }
+        default:
+            alert.messageText = "App update"
+            alert.informativeText = "\(what) is downloading\(done). It installs when you quit."
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Restart when it has downloaded")
+            if alert.runModal() == .alertSecondButtonReturn { installAndRestart() }
+        }
+    }
+
+    /// Quitting while an update downloads loses what has arrived: Sparkle
+    /// can't carry a download on. Say so, and let the person choose. Logging
+    /// out, restarting or shutting down the Mac is never held up; the next
+    /// launch then says that the download starts over.
+    private func quitsDuringDownload() -> Bool {
+        guard let flow = updateFlow, flow.downloadUnderWay, !Self.macIsShuttingDown else { return true }
+        let progress = flow.progress
+        let alert = NSAlert()
+        alert.messageText = "PsyNeuView \(progress.version ?? "") is still downloading"
+        alert.informativeText = (progress.percent.map { "\($0)% has arrived. " } ?? "")
+            + "If you quit now, the download starts over next time."
+        alert.addButton(withTitle: "Keep downloading")
+        alert.addButton(withTitle: "Quit")
+        // It may finish while this is open, and then it installs on quit.
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    /// The quit came from logging out, restarting or shutting down the Mac.
+    private static var macIsShuttingDown: Bool {
+        // macOS puts the reason on the quit event only then.
+        NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
     }
 
     /// The waiting update's controller (#120), with the real effects: the
@@ -828,7 +1015,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     label: StagedUpdate.installerJobLabel(bundleIdentifier: bundleID),
                     timeout: timeout, done: done)
             },
-            downloadsReplacement: { [weak self] in self?.sparkleUpdater.updater.automaticallyDownloadsUpdates ?? false },
+            downloadsReplacement: { [weak self] in self?.downloadsWithoutAsking ?? false },
             sessionInProgress: { [weak self] in self?.sparkleUpdater.updater.sessionInProgress ?? true },
             startCheck: { [weak self] reason in self?.runUpdateCheck(reason: reason, askedByPerson: true) },
             after: { delay, block in
@@ -918,13 +1105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastCheckReason = reason
         logCollector.add(StagedUpdate.logLine(
             reason: reason, running: running, staged: nil, found: nil, action: .checking), source: .system)
-        switch check {
-        case .background:
-            appUpdateObserver.appAskedForBackgroundCheck = true
-            updater.checkForUpdatesInBackground()
-        case .informationOnly: updater.checkForUpdateInformation()
-        case .none: break
-        }
+        // One kind of check since #130: `UpdateFlow` downloads what it finds
+        // with automatic install on or after a click, and otherwise only lets
+        // the notice offer it.
+        sparkleUpdater.checkQuietly()
     }
 
     /// Check for an app update at every launch, a few seconds in (#74).
@@ -964,12 +1148,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// grounds that both act on the checkout — but it belongs in the App menu
     /// next to the app update, so the two can be told apart (#167). It is a
     /// developer item there, shown only in developer mode (#214).
+    ///
+    /// Start and Stop Server were a top-level "Services" menu, beside macOS's
+    /// own Services in the app menu (#110). Its Restart was PsyNeuView ▸
+    /// Restart PsyNeuView without the question about unsaved changes, so that
+    /// one item has its place and its key.
+    ///
+    /// Cmd+Ctrl rather than bare Cmd (#123): these once took Cmd+S and Cmd+X,
+    /// so cutting a line of Python stopped the server. Stop has no key at all:
+    /// it is the destructive one, and a stray keystroke should not reach it.
     private func addFixedDevelopmentItems(to menu: NSMenu) {
+        addItem(to: menu, title: "Start Server", action: #selector(startServices), binding: MenuShortcuts.startServices)
+        addItem(to: menu, title: "Stop Server", action: #selector(stopServices))
+        menu.addItem(.separator())
         if !usingBundledPsyNeuView {
-            addItem(to: menu, title: "Switch Branch...", action: #selector(showBranchPicker), binding: MenuShortcuts.switchBranch)
+            addItem(to: menu, title: "Switch Branch…", action: #selector(showBranchPicker), binding: MenuShortcuts.switchBranch)
         }
         addItem(to: menu, title: "View Logs", action: #selector(showLogWindow), binding: MenuShortcuts.viewLogs)
-        menu.addItem(withTitle: "Setup Wizard...", action: #selector(showSetupWizard), keyEquivalent: "")
+        menu.addItem(withTitle: "Setup Wizard…", action: #selector(showSetupWizard), keyEquivalent: "")
     }
 
     /// Fill in what each update item is at, just before the menu is drawn.
@@ -980,8 +1176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
         appUpdateItem?.title = UpdateMenuTitles.appUpdate(
             installedVersion: version, updatesEnabled: AppIdentity.current.updatesEnabled)
-        let restart = UpdateMenuTitles.restartToUpdate(
-            staged: stagedUpdate?.hasStaged == true ? stagedUpdate?.staged?.version : nil)
+        let restart = updateStep()?.title
         restartToUpdateItem?.title = restart ?? ""
         restartToUpdateItem?.isHidden = restart == nil
 
@@ -1013,10 +1208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        if menu === viewMenu {
-            refreshViewMenu(menu)
-            return
-        }
         if menu === appUpdateItem?.menu {
             refreshUpdateMenuTitles()
             return
@@ -1033,20 +1224,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(header)
 
         let running = appState.backendPort > 0
-        let urlItem = menu.addItem(withTitle: running ? "Open App (localhost:\(appState.backendPort))" : "Open App (not running)",
-                                   action: #selector(openBackendURL), keyEquivalent: "")
-        urlItem.isEnabled = running
-        let docsItem = menu.addItem(withTitle: "Open API Docs (/docs)", action: #selector(openAPIDocs), keyEquivalent: "")
-        docsItem.isEnabled = running
-        let copyItem = menu.addItem(withTitle: "Copy Backend URL", action: #selector(copyBackendURL), keyEquivalent: "")
-        copyItem.isEnabled = running
+        menu.addItem(withTitle: running ? "Open App (localhost:\(appState.backendPort))" : "Open App (not running)",
+                     action: #selector(openBackendURL), keyEquivalent: "")
+        menu.addItem(withTitle: "Open API Docs (/docs)", action: #selector(openAPIDocs), keyEquivalent: "")
+        menu.addItem(withTitle: "Copy Backend URL", action: #selector(copyBackendURL), keyEquivalent: "")
 
         menu.addItem(.separator())
-        let hasRepo = preferences.repoPath != nil
-        let revealItem = menu.addItem(withTitle: "Reveal Repo in Finder", action: #selector(revealRepoInFinder), keyEquivalent: "")
-        revealItem.isEnabled = hasRepo
-        let editItem = menu.addItem(withTitle: "Open Repo in Editor", action: #selector(openRepoInEditor), keyEquivalent: "")
-        editItem.isEnabled = hasRepo
+        menu.addItem(withTitle: "Reveal Repo in Finder", action: #selector(revealRepoInFinder), keyEquivalent: "")
+        menu.addItem(withTitle: "Open Repo in Editor", action: #selector(openRepoInEditor), keyEquivalent: "")
         menu.addItem(withTitle: "Copy Diagnostics", action: #selector(copyDiagnostics), keyEquivalent: "")
 
         menu.addItem(.separator())
@@ -1342,13 +1527,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Grey out "Update PsyNeuView Code…" when there is no checkout to update.
-    /// Re-evaluated whenever the menu opens, so it copes with the repo path being
+    /// Grey out what can't run now: "Update PsyNeuView checkout…" with no
+    /// checkout to update, Stop Server with none running. Re-evaluated whenever the menu opens, so it copes with the repo path being
     /// configured after launch. (#87)
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(checkForUpdates) else { return true }
-        guard let repoPath = preferences.repoPath else { return false }
-        return Updater.tracksUpdatesWithGit(repoPath: repoPath)
+        switch menuItem.action {
+        case #selector(checkForUpdates): return canRun(.pullCheckout)
+        case #selector(startServices): return appState.canStart
+        case #selector(stopServices): return appState.canStop
+        case #selector(restartPsyNeuViewFromMenu): return canRun(.restartPsyNeuView)
+        // The Development menu's items, by the rules the page's own controls
+        // for them go by (#110). Setting isEnabled had no effect: AppKit asks here.
+        case #selector(openBackendURL): return appState.backendPort > 0
+        case #selector(openAPIDocs): return canRun(.openAPIDocs)
+        case #selector(copyBackendURL): return canRun(.copyBackendURL)
+        case #selector(revealRepoInFinder): return canRun(.revealRepo)
+        case #selector(openRepoInEditor): return canRun(.openRepoInEditor)
+        case #selector(showBranchPicker): return canRun(.switchBranch)
+        default: return true
+        }
+    }
+
+    private func canRun(_ action: SettingsBridge.Action) -> Bool {
+        SettingsBridge.refusal(for: action, facts: bridgeActionFacts()) == nil
     }
 
     /// Check for App Updates… (App menu), and the page's Check now (the
@@ -1389,6 +1590,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        // A download under way has no Sparkle window to bring forward (#130).
+        if let state = updateFlow?.progress.state, state != .idle { return showDownloadNatively() }
         sparkleUpdater.checkForUpdates(nil)
     }
 
@@ -1478,7 +1681,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .restart:
             alert.addButton(withTitle: UpdateMenuTitles.restartToUpdate(staged: stagedUpdate?.staged?.version) ?? "Restart to update")
             alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn { stagedUpdate?.installNow() }
+            if alert.runModal() == .alertFirstButtonReturn { installWaitingUpdate() }
         case .settings:
             alert.addButton(withTitle: "Open Settings")
             alert.addButton(withTitle: "Cancel")
@@ -1499,16 +1702,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let restart { alert.addButton(withTitle: restart) }
         alert.addButton(withTitle: restart == nil ? "OK" : "Later")
         if restart != nil, alert.runModal() == .alertFirstButtonReturn {
-            stagedUpdate?.installNow()
+            installWaitingUpdate()
         } else if restart == nil {
             alert.runModal()
         }
     }
 
-    /// Restart to update to X (App menu, #120): the person asked, so install
-    /// the waiting update and relaunch.
+    /// The update item (App menu, #120, #130): what its title says.
     @objc func restartToUpdate() {
-        stagedUpdate?.installNow()
+        guard let step = updateStep()?.step else { return }
+        performUpdateStep(step)
+    }
+
+    /// What the app menu's update item offers now.
+    private func updateStep() -> (title: String, step: UpdateMenuTitles.UpdateStep)? {
+        guard AppIdentity.current.updatesEnabled else { return nil }
+        let found = settingsHost?.foundAppUpdate
+        let waiting = AppUpdateWatch.isWaiting(running: AppUpdateWatch.runningVersion, found: found)
+        return UpdateMenuTitles.updateStep(
+            ready: stagedUpdate?.hasStaged == true ? stagedUpdate?.staged?.version : nil,
+            available: waiting ? found?.version : nil,
+            progress: updateFlow?.progress ?? UpdateFlow.Progress())
     }
 
     @objc func checkForUpdates() {
@@ -1697,7 +1911,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Development ▸ Stop Server. A page with unsaved changes can't save them
+    /// without its server, so that is asked about first (#110).
     @objc func stopServices() {
+        if let name = appWindows.compactMap({ Self.menuState(of: $0)?.unsaved }).first {
+            let alert = NSAlert()
+            alert.messageText = "“\(name)” has unsaved changes"
+            alert.informativeText = "They can't be saved while the server is stopped. Save first, or stop it anyway."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Stop Server")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         processManager.stopAll()
     }
 
@@ -1760,13 +1984,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Native menu items that run the page's commands (PsyNeuView#729)
 
     /// Page commands chosen before any app window could open; run in the next one.
-    private var pageCommandsWhenWindowOpens: Set<SettingsBridge.PageCommand> = []
+    private var pageCommandsWhenWindowOpens: Set<SettingsBridge.PageRequest> = []
 
     /// Send the page a command, as About and Settings are sent: to the open
     /// window, or a new one when the server is up but none is open, or
     /// `native` when there is no page.
-    private func routeToPage(_ command: SettingsBridge.PageCommand, native: () -> Void) {
-        let window = appWindows.first(where: { $0 === NSApp.keyWindow }) ?? appWindows.last
+    private func routeToPage(_ request: SettingsBridge.PageRequest, native: () -> Void) {
+        let window = commandWindow
         let running = appState.backendPort > 0 && appState.backendStatus == .running
         switch SettingsBridge.aboutRoute(serverRunning: running, hasAppWindow: window != nil) {
         case .page:
@@ -1775,9 +1999,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(
                 name: SettingsBridge.pageCommandRequested, object: window,
-                userInfo: ["command": command.rawValue])
+                userInfo: ["command": request.command.rawValue, "which": request.which as Any])
         case .newWindow:
-            pageCommandsWhenWindowOpens.insert(command)
+            pageCommandsWhenWindowOpens.insert(request)
             showAppWindow()
         case .native:
             native()
@@ -1797,23 +2021,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             logCollector.add("Tutorials open in the PsyNeuView window once it has started.", source: .system)
             startingWindow?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+        case .restartToUpdate:
+            askToRestartToUpdateNatively()
+        case .undo:
+            // A text field's own typing: the page's, or one of the app's.
+            NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+        case .redo:
+            NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+        default:
+            // Greyed out without a page to run it, so this is a page that went
+            // away as the item was chosen. Nothing native to do instead.
+            logCollector.add("The PsyNeuView window wasn't ready for that menu item.", source: .system)
         }
+    }
+
+    /// The app window a page command is for: the front one.
+    private var commandWindow: NSWindow? {
+        NSApp.orderedWindows.first { front in appWindows.contains { $0 === front } } ?? appWindows.last
+    }
+
+    /// How a window's page says its menu items look (#110).
+    private static func menuState(of window: NSWindow) -> PageMenuState? {
+        let web = window.contentView.flatMap(findWebView)
+        return (web?.navigationDelegate as? AppWindowView.Coordinator)?.menuState
+    }
+
+    /// What the File, Edit, View and Tutorials items go by (#110).
+    private func pageMenuContext() -> PageMenus.Context {
+        let window = commandWindow
+        let undoManager = NSApp.keyWindow?.firstResponder?.undoManager
+        return PageMenus.Context(
+            state: window.flatMap(Self.menuState),
+            serverRunning: appState.backendPort > 0 && appState.backendStatus == .running,
+            hasWindow: window != nil,
+            sheetOpen: window?.attachedSheet != nil,
+            nativeFocus: NSApp.keyWindow != nil && NSApp.keyWindow !== window,
+            canUndoText: undoManager?.canUndo ?? false,
+            canRedoText: undoManager?.canRedo ?? false)
+    }
+
+    /// A File, Edit, View or Tutorials item that is the page's command.
+    private func choosePageItem(_ request: SettingsBridge.PageRequest) {
+        let c = pageMenuContext()
+        if request.command == .undo || request.command == .redo, c.nativeFocus || c.sheetOpen || !c.hasWindow {
+            nativePageCommand(request.command)
+            return
+        }
+        routeToPage(request) { nativePageCommand(request.command) }
     }
 
     /// PsyNeuView ▸ Restart PsyNeuView: the page asks about unsaved changes first.
     @objc func restartPsyNeuViewFromMenu() {
         logCollector.add("Restart PsyNeuView chosen from the menu.", source: .system)
-        routeToPage(.restartPsyNeuView) { nativePageCommand(.restartPsyNeuView) }
+        routeToPage(.init(command: .restartPsyNeuView)) { nativePageCommand(.restartPsyNeuView) }
     }
 
     /// PsyNeuView ▸ Restart Model Engine: the page's own Restart model engine.
     @objc func restartModelEngineFromMenu() {
-        routeToPage(.restartEngine) { nativePageCommand(.restartEngine) }
+        routeToPage(.init(command: .restartEngine)) { nativePageCommand(.restartEngine) }
     }
 
     /// Help and Tutorials ▸ Tutorials and Walkthroughs: the page's Tutorials menu.
     @objc func showTutorials() {
-        routeToPage(.openTutorials) { nativePageCommand(.openTutorials) }
+        routeToPage(.init(command: .openTutorials)) { nativePageCommand(.openTutorials) }
     }
 
     /// The native About window (#57): the fallback when there is no page.
@@ -2345,6 +2615,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let view = window.contentView.flatMap(Self.findWebView) { return view }
         }
         return nil
+    }
+
+    /// The web view of every app window.
+    private func appWebViews() -> [WKWebView] {
+        appWindows.compactMap { $0.contentView.flatMap(Self.findWebView) }
     }
 
     private static func findWebView(in view: NSView) -> WKWebView? {
@@ -2955,8 +3230,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupWindow = window
     }
 
+    /// The server stops in `applicationWillTerminate`, once quitting is
+    /// certain: Keep downloading (#130) leaves the app running, server and all.
     @objc func quitApp() {
-        processManager.stopAllSync()
         NSApp.terminate(nil)
     }
 }

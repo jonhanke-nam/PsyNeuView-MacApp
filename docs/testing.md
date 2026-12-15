@@ -11,7 +11,7 @@ two that need a person — a **test app that runs beside the real one** and a
 | Level | What | When | Where |
 |---|---|---|---|
 | Per pull request | `swift build -c release`, `swift test`; `pnv-status --self-test`; a quick bundled install. PsyNeuView's own backend, end-to-end and tutorial suites run in its repo. | every change | `.github/workflows/build.yml` |
-| Per release | the full gates on the exact commit: tests, the pinned PsyNeuView passed its suites, a real install from the bundle, the signed app launches on a never-set-up runner, an old install moves to the new PsyNeuView, edits survive the move, signing and notarization | every tag | `.github/workflows/release.yml`, [RELEASING.md](../RELEASING.md) |
+| Per release | the full gates on the exact commit: tests, the pinned PsyNeuView passed its suites, a real install from the bundle, the signed app launches on a never-set-up runner, an old install moves to the new PsyNeuView, edits survive the move, signing and notarization, and the [upgrade test](#the-upgrade-test) | every tag | `.github/workflows/release.yml`, [RELEASING.md](../RELEASING.md) |
 | Hand test | the **test app** (`make test-app`) and the [checklist below](#the-hand-test-checklist) | before every release | this page |
 | Fresh user | a **second macOS account** with a clean home and no developer tools: install the real DMG, Setup Wizard, first launch, an update from the previous version, Report a Problem — [steps below](#a-fresh-user-test-on-a-second-macos-account) | before a release that touches setup or updates | this page |
 | Later, if wanted | a nightly job on a GitHub Mac runner that installs the latest release fresh and opens a model; a macOS virtual machine or self-hosted runner if that outgrows the runner | optional | — |
@@ -19,6 +19,66 @@ two that need a person — a **test app that runs beside the real one** and a
 The policy behind the ladder: the minimum non-redundant tests to merge, the
 full suites on every release, and most of all on every Mac app release — a
 release reaches people who can't work around a broken build.
+
+## The upgrade test
+
+`.github/workflows/upgrade-test.yml` and `scripts/upgrade-test/` (#130). Until
+it existed every updater test used stand-ins, and an Install and restart that
+did nothing, and an update that took two restarts, both reached a person.
+
+On a GitHub Mac runner that has never had PsyNeuView it installs an earlier
+version into /Applications, lets it set itself up, saves a model and changes
+two settings, offers it the new build, and presses the buttons on screen
+through macOS accessibility. It passes only if the new version opens by itself,
+its page and server come up, and the model and settings are unchanged. Every
+run keeps screenshots, what was on screen, the app's logs and the feed's
+requests.
+
+| Case | From → to |
+|---|---|
+| earlier-version | the previous public release, and the previous candidate, to this build |
+| diary-export | not an update: starts a diary from the Mac's File menu, exports it, and presses Save in the real save panel (#135); the session must go on recording through the updates after it |
+| one-click | this build to the next number: one click during the download, nothing else |
+| one-click-off | the same with automatic install off: Install and restart, once |
+| newer-while-waiting | one version has downloaded when a newer comes out; one restart reaches the newer (#120) |
+| slow-then-stuck | a slow connection that goes silent: each is said, then Try again works |
+| interrupted | the connection is cut part way: it is said, then Try again works |
+| older-page | this app carrying the PsyNeuView of 0.6.21, whose page shows no download: the app says it in alerts, and asks before restarting |
+| quit-during-download | quitting asks first, installs nothing, and the next launch starts over |
+
+**How a published app is pointed at a test feed.** It can't be told to: the
+feed's address is in its Info.plist, and no setting or environment variable
+changes it. The runner is changed instead. Its hosts file sends
+`jonhanke-nam.github.io` to itself, and its own keychain trusts a certificate
+made for that run. Both need administrator rights over the Mac, so nothing that
+ships is weaker for it.
+
+It also checks that the installed app still matches its signature after it has
+run. Versions up to 0.6.21 broke theirs at their first launch, because the
+bundled Python wrote compiled files inside the app; updating from one must
+leave a whole app.
+
+**What it proves.** The real Sparkle, its installer, the replacement in
+/Applications, the relaunch, the page's buttons and the app's menus work
+together, on the macOS version of the runner.
+
+**What it doesn't prove.**
+
+- On a pull request there is no signing key, so the copies get a key made for
+  the run and are signed ad hoc. The code is the one that ships; the signature
+  isn't. A release run uses the published apps and the release's DMG untouched,
+  with its real signature.
+- The cases that update this build to itself always use the run's key, also in
+  a release, so that the real key never signs a version that isn't released.
+- GitHub's servers and their caches are not involved: the feed and the DMG come
+  from the runner. The release script still waits for the live feed.
+- Gatekeeper's check of a downloaded app: the runner's copies carry no
+  quarantine mark. The [fresh-user test](#a-fresh-user-test-on-a-second-macos-account) covers it.
+- An app that needs an administrator's password to replace, and other macOS
+  versions.
+
+It refuses to run anywhere but a GitHub-hosted runner, because it replaces
+/Applications/PsyNeuView.app.
 
 ## The test app
 
@@ -221,7 +281,7 @@ Before starting: `scripts/pnv-status` shows nothing you didn't expect;
     your home folder shown as `~`.
 13. Copy summary puts a short plain-text summary on the clipboard; the send
     option matches Settings ▸ Report a Problem ▸ send with.
-14. Stop the server (Services ▸ Stop Services) and open Report a Problem
+14. Stop the server (Development ▸ Stop Server) and open Report a Problem
     again: it still works without the page, and says the server is stopped.
 
 **Preferences surviving relaunch (#218)**
@@ -238,7 +298,7 @@ Before starting: `scripts/pnv-status` shows nothing you didn't expect;
     the folder and branch it would pull, enabled only when a checkout is
     running; the Development menu's developer items (Open Repo in Editor,
     Reveal Repo in Finder, Run Self-Check…) appear.
-18. Running a checkout: edit a file in it, Services ▸ Restart Services, and
+18. Running a checkout: edit a file in it, PsyNeuView ▸ Restart PsyNeuView, and
     the change is live. Turn developer mode off: the checkout item is
     hidden again, not greyed.
 
@@ -342,8 +402,8 @@ it again, which is the cleaner reset.
 ## What the test app cannot test
 
 - **Sparkle updates.** Off by design. The update path is covered by the
-  fresh-user test (step 8) and by `check-bundle-upgrade.sh` in the release
-  run.
+  [upgrade test](#the-upgrade-test), the fresh-user test (step 8) and
+  `check-bundle-upgrade.sh` in the release run.
 - **Signing and notarization.** The test app is unsigned. Only a published
   DMG on a Mac that is not the build machine tests them (fresh-user step 4).
 - **A different default project folder.** Shared with the real app until

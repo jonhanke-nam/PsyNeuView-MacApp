@@ -32,14 +32,24 @@ enum MenuShortcuts {
     static let hide = Binding("h")
     static let hideOthers = Binding("h", [.command, .option])
     // File
-    static let newWindow = Binding("n")
+    // ⌘N, ⌘O and ⇧⌘S run the page's New Model…, Open from path… and Save a
+    // copy as… (#110), as the same keys do in any Mac app that edits documents.
+    // The page has no shortcut for them: a browser keeps ⌘N.
+    static let newModel = Binding("n")
+    static let openModel = Binding("o")
+    static let saveCopy = Binding("s", [.command, .shift])
+    static let newWindow = Binding("n", [.command, .shift])
     static let closeWindow = Binding("w")
-    // Edit — standard, and routed to the web view through the responder chain.
+    // Edit. Undo and Redo go to the page (#110), which keeps the key wherever
+    // its own Undo applies; what it passes on is a text field's.
+    static let undo = Binding("z")
+    static let redo = Binding("z", [.command, .shift])
+    // The rest — standard, and routed to the web view through the responder chain.
     static let cut = Binding("x")
     static let copy = Binding("c")
     static let paste = Binding("v")
     static let selectAll = Binding("a")
-    // Services. Cmd+Ctrl so they do not take Save, Cut or Reload. Stop Services
+    // The server. Cmd+Ctrl so they do not take Save, Cut or Reload. Stop Server
     // has no shortcut at all: destructive, never urgent.
     static let startServices = Binding("s", [.command, .control])
     static let restartServices = Binding("r", [.command, .control])
@@ -49,7 +59,7 @@ enum MenuShortcuts {
     static let zoomIn = Binding("+")
     static let zoomInUnshifted = Binding("=")
     static let zoomOut = Binding("-")
-    // ⌥⌘0, not ⌘0: bare ⌘0 is the graph's actual size (100%) in the web app
+    // Reset Window Zoom. ⌥⌘0, not ⌘0: bare ⌘0 is the graph's actual size (100%) in the web app
     // (PsyNeuView#289, #292), and the menu would take it first.
     static let actualSize = Binding("0", [.command, .option])
     // Window / Development
@@ -60,11 +70,17 @@ enum MenuShortcuts {
     /// Everything the menu claims.
     static let all: [Binding] = [
         updateCode, settings, quit, hide, hideOthers,
-        newWindow, closeWindow,
-        cut, copy, paste, selectAll,
+        newModel, openModel, saveCopy, newWindow, closeWindow,
+        undo, redo, cut, copy, paste, selectAll,
         startServices, restartServices,
         zoomIn, zoomInUnshifted, zoomOut, actualSize,
         minimize, switchBranch, viewLogs,
+    ]
+
+    /// Keys the menu claims to run the page's own command, and which command
+    /// (#110): the one way a key the page needs may be in the menu.
+    static let claimedForThePage: [SettingsBridge.PageCommand: Binding] = [
+        .newModel: newModel, .openFromPath: openModel, .saveCopy: saveCopy, .undo: undo, .redo: redo,
     ]
 
     /// Bare Cmd keys the web app needs, and the menu must therefore leave alone.
@@ -88,13 +104,15 @@ enum MenuShortcuts {
     ///
     /// Cut, Copy, Paste and Select All are exempt: those are the standard
     /// system editing commands, and routing them to the web view through the
-    /// responder chain is exactly what should happen.
+    /// responder chain is exactly what should happen. So are the ones that run
+    /// the page's own command (`claimedForThePage`).
     static var conflicts: [Binding] {
         let systemEditing: Set<String> = ["x", "c", "v", "a"]
         return all.filter {
             $0.isBareCommand
                 && reservedForTheWebApp.contains($0.key)
                 && !systemEditing.contains($0.key)
+                && !claimedForThePage.values.contains($0)
         }
     }
 }

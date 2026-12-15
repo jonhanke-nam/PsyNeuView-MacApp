@@ -114,8 +114,24 @@ enum Shell {
 
     /// Build an environment dictionary with the app's toolchain PATH
     static func userEnvironment() -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
+        var env = leavingTheAppUntouched(ProcessInfo.processInfo.environment)
         env["PATH"] = toolchainPath()
+        return env
+    }
+
+    /// The environment for anything that may run Python (#130): the bundled
+    /// runtime must not write inside the app, which breaks its signature.
+    ///
+    /// Its files are compiled before signing, in the form Python never
+    /// rewrites (`scripts/precompile-python.sh`). `PYTHONOPTIMIZE`, set in a
+    /// person's shell, would make Python look for, and write, another set.
+    ///
+    /// `PYTHONDONTWRITEBYTECODE` is deliberately not set: it would also stop
+    /// the environment outside the app from keeping its compiled files, and
+    /// after PsyNeuLink is updated every start would compile it again.
+    static func leavingTheAppUntouched(_ environment: [String: String]) -> [String: String] {
+        var env = environment
+        env["PYTHONOPTIMIZE"] = nil
         return env
     }
 

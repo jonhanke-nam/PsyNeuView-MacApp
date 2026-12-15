@@ -91,7 +91,20 @@ before anything is signed or published, and stops at the first failure:
    PsyNeuView predates #1319 — a gate for a feature the bundle doesn't have
    is neither a pass nor a failure. Reuses the environment step 4 built.
 
-The local fallback, `scripts/release.sh`, runs the same checks.
+7. **The versions people have update to it** (#130): on clean Mac runners, the
+   upgrade test really installs the previous public release and the previous
+   candidate, untouched, and updates each to the signed, notarized DMG through
+   a test feed, checking its real signature. It also updates the new build to a
+   copy of itself under later version numbers, with one click, automatic
+   install on and off, slow, stuck and interrupted downloads, quitting part
+   way, and a newer version appearing while one waits. The release is published
+   by a separate job that runs only if all of that passed. What it proves, and
+   what it doesn't, is in [docs/testing.md](docs/testing.md#the-upgrade-test).
+
+The local fallback, `scripts/release.sh`, runs checks 1 to 6. It can't run the
+upgrade test, which replaces the app in /Applications and so runs only on a
+throwaway runner: before publishing from a laptop, run **Actions ▸ Release ▸
+Run workflow** on the same commit and wait for it to pass.
 
 Two more levels need a person, and are written out in
 [docs/testing.md](docs/testing.md): the **hand-test checklist**, run with the

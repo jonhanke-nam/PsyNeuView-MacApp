@@ -44,6 +44,13 @@ final class SettingsBridgeTests: XCTestCase {
             AppUpdateWatch.bridgeValue(running: "0.5.22", found: found)
         }
         func installAppUpdate() { installRequests += 1 }
+        // Downloads (#130)
+        var progress = UpdateFlow.Progress()
+        var cancelled = 0, retried = 0, dismissed = 0
+        func updateProgress() -> [String: Any] { progress.bridgeValue }
+        func cancelUpdateRestart() { cancelled += 1 }
+        func retryUpdate() { retried += 1 }
+        func dismissUpdateFailure() { dismissed += 1 }
         var pnlRecord = "github:devel"
         var pnlSyncRequests = 0
         func syncPsyNeuLinkSource() { pnlSyncRequests += 1; pnlRecord = "local:/checkout" }
@@ -574,20 +581,57 @@ final class SettingsBridgeTests: XCTestCase {
         XCTAssertTrue(script.hasSuffix("!!window.__pnvHandlesOpenAbout;"))
     }
 
+    // MARK: Downloading an update (#130)
+
+    func testTheSnapshotSaysWhereTheDownloadIsAndTheOpsReachTheApp() throws {
+        let host = FakeHost()
+        host.progress.state = .downloading
+        host.progress.percent = 40
+        let snapshot = try XCTUnwrap(reply(SettingsBridge.handle(["op": "get"], host: host)))
+        let progress = try XCTUnwrap(snapshot["updateProgress"] as? [String: Any])
+        XCTAssertEqual(progress["state"] as? String, "downloading")
+        XCTAssertEqual(progress["percent"] as? Int, 40)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(progress))
+        for op in ["cancelUpdateRestart", "retryUpdate", "dismissUpdateFailure"] {
+            XCTAssertNotNil(reply(SettingsBridge.handle(["op": op], host: host)), op)
+        }
+        XCTAssertEqual([host.cancelled, host.retried, host.dismissed], [1, 1, 1])
+    }
+
     // MARK: The native menus' page commands (PsyNeuView#729)
 
     /// The event names the page listens for (utils/macMenuCommands.ts).
     func testPageCommandsUseThePagesEventNames() {
-        XCTAssertEqual(SettingsBridge.PageCommand.allCases.map(\.rawValue),
-                       ["pnv:restart-psyneuview", "pnv:restart-engine", "pnv:open-tutorials"])
+        let names = SettingsBridge.PageCommand.allCases.map(\.rawValue)
+        XCTAssertEqual(Array(names.prefix(4)),
+                       ["pnv:restart-psyneuview", "pnv:restart-engine", "pnv:open-tutorials",
+                        "pnv:restart-to-update"])
+        // The File, Edit, View and Tutorials menus' (#110).
+        XCTAssertTrue(names.dropFirst(4).allSatisfy { $0.hasPrefix("pnv:menu-") }, "\(names)")
     }
 
     func testAPageCommandSetsItsFlagSendsItsEventAndAsksWhetherThePageTookIt() {
-        let script = SettingsBridge.pageCommandScript(.restartEngine)
+        let script = SettingsBridge.pageCommandScript(.init(command: .restartEngine))
         XCTAssertTrue(script.hasPrefix(
             "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\"pnv:restart-engine\"] = true;"))
         XCTAssertTrue(script.contains("new CustomEvent(\"pnv:restart-engine\""))
-        XCTAssertTrue(script.hasSuffix("!!(window.__pnvMenuHandles || {})[\"pnv:restart-engine\"];"))
+        XCTAssertTrue(script.hasSuffix(
+            "!!(window.__pnvMenuHandles || {})[\"pnv:restart-engine\"]"
+                + " && !(window.__pnvMenuDeclined || {})[\"pnv:restart-engine\"];"))
+    }
+
+    /// How the page's menu items look now (#110): kept for the window that said it.
+    func testMenuStateIsTakenAndAMalformedOneIsRefused() throws {
+        let host = FakeHost()
+        let taken = SettingsBridge.handle(
+            ["op": "menuState", "state": ["items": ["pnv:menu-save": ["enabled": true]], "unsaved": "a.py"]] as [String: Any],
+            host: host)
+        XCTAssertEqual(taken.menuState?.items[.save]?.enabled, true)
+        XCTAssertEqual(taken.menuState?.unsaved, "a.py")
+        XCTAssertEqual(try taken.reply.get()["ok"] as? Bool, true)
+        let refused = SettingsBridge.handle(["op": "menuState"], host: host)
+        XCTAssertNil(refused.menuState)
+        XCTAssertThrowsError(try refused.reply.get())
     }
 
     /// Page commands route like About: the page when the server is up, a new

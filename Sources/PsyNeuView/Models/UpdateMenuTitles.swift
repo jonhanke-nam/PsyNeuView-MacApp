@@ -66,6 +66,28 @@ enum UpdateMenuTitles {
         return "Restart to update to \(version)"
     }
 
+    /// What the app menu's update item says and does (#130): the same step
+    /// the page's notice offers, whatever the update is doing. Nil: hidden.
+    enum UpdateStep: Equatable { case restart, install, restartWhenReady, cancelRestart, retry }
+
+    static func updateStep(
+        ready: String?, available: String?, progress: UpdateFlow.Progress
+    ) -> (title: String, step: UpdateStep)? {
+        let version = cleaned(progress.version) ?? cleaned(available) ?? "the update"
+        switch progress.state {
+        case .checking, .downloading, .preparing:
+            let how = progress.percent.map { " (\($0)% downloaded)" } ?? ""
+            return progress.restartWhenReady
+                ? ("Cancel the restart to update to \(version)\(how)", .cancelRestart)
+                : ("Restart when \(version) has downloaded\(how)", .restartWhenReady)
+        case .failed:
+            return ("Try again to download \(version)", .retry)
+        case .idle:
+            if let title = restartToUpdate(staged: ready) { return (title, .restart) }
+            return cleaned(available).map { ("Install \($0) and restart", .install) }
+        }
+    }
+
     /// What a checkout update would pull: the folder, shortened with `~` as
     /// people write paths, and the branch it is on.
     ///

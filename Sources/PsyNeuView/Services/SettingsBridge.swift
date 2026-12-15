@@ -27,8 +27,17 @@ protocol SettingsBridgeHost: AnyObject {
     /// An app update Sparkle found and that isn't installed yet (#6), as the
     /// bridge's `appUpdate` value.
     func appUpdate() -> [String: Any]
-    /// Opens Sparkle's own update window for the waiting update (#6).
+    /// Install and restart (#130): download the update if it isn't here yet,
+    /// then restart, once the page has asked about unsaved work.
     func installAppUpdate()
+    /// Where a download is, as the bridge's `updateProgress` value (#130).
+    func updateProgress() -> [String: Any]
+    /// Take back Install and restart while the update downloads (#130).
+    func cancelUpdateRestart()
+    /// Try again, after a download failed (#130).
+    func retryUpdate()
+    /// The failure was read: stop showing it (#130).
+    func dismissUpdateFailure()
     /// The app's record of where PsyNeuLink comes from (#9), as
     /// `Preferences.pnlSourceDescription`: "github:devel", "pypi" or
     /// "local:<path>". The page compares it with the live install.
@@ -55,7 +64,7 @@ protocol SettingsBridgeHost: AnyObject {
     /// When the app last asked for an update (Sparkle's last check), for About.
     var lastUpdateCheck: Date? { get }
     /// Install the downloaded update and relaunch now (Restart now, #79).
-    /// With nothing downloaded, opens Sparkle's update window instead.
+    /// With nothing downloaded, the same as `installAppUpdate` (#130).
     func installAndRelaunch()
     /// The version this launch updated to, for "Updated to X" (#79), as the
     /// bridge's `justUpdated` value, or NSNull once dismissed or when none.
@@ -100,7 +109,16 @@ protocol SettingsBridgeHost: AnyObject {
 ///         (when the verdict is a switch, the app then stops, switches and
 ///          starts again; the page goes away with the old server)
 ///     { op: "installUpdate" }                        -> Snapshot
-///         (opens Sparkle's update window for the waiting app update; #6)
+///         (Install and restart, #130: downloads the update if needed, then
+///          sends `pnv:restart-to-update`, so the page asks about unsaved
+///          work; `updateProgress` says where it is. Apps before #130 opened
+///          Sparkle's window, or did nothing while a download ran)
+///     { op: "cancelUpdateRestart" }                  -> Snapshot
+///         (takes that back. The download goes on only with automatic
+///          install on; #130)
+///     { op: "retryUpdate" }                          -> Snapshot
+///     { op: "dismissUpdateFailure" }                 -> Snapshot
+///         (Try again, and OK, after a failed download; #130)
 ///     { op: "set", key: "autoInstallUpdates", value: boolean } -> Snapshot
 ///         (Sparkle's automaticallyDownloadsUpdates; also counts as the
 ///          answer to the one-time offer; #79)
@@ -129,7 +147,7 @@ protocol SettingsBridgeHost: AnyObject {
 ///          Rejects with the reason when it can't run now, or when a
 ///          developer action is asked for outside developer mode.)
 ///         Action: "checkNow"           App menu ▸ Check for App Updates…
-///                 "restartPsyNeuView"  Services ▸ Restart (the page reloads
+///                 "restartPsyNeuView"  PsyNeuView ▸ Restart PsyNeuView (the page reloads
 ///                                      with the new server; save first)
 ///                 "openLogs"           Development ▸ View Logs
 ///                 "startReport"        Help ▸ Report a Problem…
@@ -147,6 +165,13 @@ protocol SettingsBridgeHost: AnyObject {
 ///         (the native About's text, for Copy versions; details: testBuild
 ///          (bundle id) | null, buildCommit | null, otherPsyNeuLinkSources,
 ///          runningFrom | null, dataFolder | null, settingsDomain; #121)
+///     { op: "menuState", state }     -> { ok: true }
+///         (how the page's menu items look now, for the native File, Edit,
+///          View and Tutorials menus; sent whenever it changes; #110.
+///          state: { items: { <event>: { enabled, checked?, title?, keys? } },
+///                   recent: [{ which, title, detail? }],
+///                   tutorials: [{ title, entries: [{ which, title, checked }] }],
+///                   textField, unsaved: string | null }; see PageMenuState)
 ///     { op: "startupTimesSummary" }  -> { summary: string | null }
 ///         ("Startup: usually 6.1 s on this Mac"; null before any start
 ///          finished; #118, #121)
@@ -157,7 +182,12 @@ protocol SettingsBridgeHost: AnyObject {
 ///                  reportSendToDefault, appUpdate, pnlRecord,
 ///                  autoInstallUpdates?, checkForUpdates?, autoInstallOffer,
 ///                  githubConnection,
-///                  lastUpdateCheck, justUpdated, actions }
+///                  lastUpdateCheck, justUpdated, actions, updateProgress }
+///         updateProgress: { state: "idle" | "checking" | "downloading" |
+///           "preparing" | "failed", version | null, percent | null, slow,
+///           minutesLeft | null, stalled, restartWhenReady, message | null,
+///           startedOver } (#130; absent from apps before it, whose Install
+///           and restart says nothing while a download runs)
 ///         actions: the action ops this app answers (#121), so the page
 ///           shows a control only when the app can do it; absent from apps
 ///           before it, which the page treats as none
@@ -189,11 +219,17 @@ protocol SettingsBridgeHost: AnyObject {
 ///   PsyNeuView ▸ About PsyNeuView, whenever the server is up (#121; the
 ///   page sets `window.__pnvHandlesOpenAbout` so an older page falls back to
 ///   the native About); `pnv:restart-psyneuview`, `pnv:restart-engine` and
-///   `pnv:open-tutorials` for the native menus' items that run the page's
-///   commands (PageCommand; flags `__pnvMenuRequests` / `__pnvMenuHandles`);
+///   `pnv:open-tutorials`, and `pnv:menu-…` for the File, Edit, View and
+///   Tutorials menus (#110), for the native items that run the page's commands
+///   (PageCommand; flags `__pnvMenuRequests` / `__pnvMenuHandles` /
+///   `__pnvMenuDeclined`);
 ///   `pnv:app-update-ready`
 ///   (detail: { version }) when an update has downloaded and installs on
-///   quit (#79).
+///   quit (#79); `pnv:app-update-progress` (detail: updateProgress) as a
+///   download moves (#130; the page sets `window.__pnvHandlesUpdateProgress`,
+///   so the app answers natively for an older page); `pnv:restart-to-update`,
+///   a PageCommand, when an update is ready and Install and restart was
+///   chosen: the page asks about unsaved work, then calls installAndRelaunch.
 ///
 /// All message handling is here, as a pure function over a host, so it can
 /// be tested without a web view.
@@ -239,33 +275,14 @@ enum SettingsBridge {
     /// it): the native About window opens instead.
     static let aboutUnhandled = Notification.Name("PsyNeuView.webAboutUnhandled")
 
-    /// Native menu items that run the page's own commands (PsyNeuView#729):
-    /// the PsyNeuView menu's Restart PsyNeuView (the page asks about unsaved
-    /// changes first, then calls `restartPsyNeuView`) and Restart Model
-    /// Engine, and Tutorials and Walkthroughs in the Help and Tutorials menus.
-    /// Each is a window event the page listens for (its
-    /// `utils/macMenuCommands.ts`), delivered like ⌘,.
-    enum PageCommand: String, CaseIterable, Sendable {
-        case restartPsyNeuView = "pnv:restart-psyneuview"
-        case restartEngine = "pnv:restart-engine"
-        case openTutorials = "pnv:open-tutorials"
-    }
-
-    /// Posted by a menu item for a page command; the object is the window,
-    /// userInfo["command"] the PageCommand's raw value.
+    /// Posted by a menu item for a page command (PageCommand, in
+    /// PageMenus.swift); the object is the window, userInfo["command"] the
+    /// PageCommand's raw value and userInfo["which"] which one of a list.
     static let pageCommandRequested = Notification.Name("PsyNeuView.pageCommand")
     /// Posted when a loaded page didn't take a page command (a PsyNeuView from
-    /// before it); userInfo["command"]. The app does the native thing instead.
+    /// before it, or Undo in a text field); userInfo["command"]. The app does
+    /// the native thing instead.
     static let pageCommandUnhandled = Notification.Name("PsyNeuView.pageCommandUnhandled")
-
-    /// Sets the request flag, sends the event, and evaluates to whether the
-    /// page handles it (`__pnvMenuHandles`), so an older page is noticed.
-    static func pageCommandScript(_ command: PageCommand) -> String {
-        let name = quoted(command.rawValue)
-        return "(window.__pnvMenuRequests = window.__pnvMenuRequests || {})[\(name)] = true; "
-            + eventScript(command.rawValue)
-            + " !!(window.__pnvMenuHandles || {})[\(name)];"
-    }
 
     /// Where About PsyNeuView, or a page command, goes.
     enum AboutRoute: Equatable {
@@ -283,6 +300,18 @@ enum SettingsBridge {
         guard serverRunning else { return .native }
         return hasAppWindow ? .page : .newWindow
     }
+    /// A download's progress (#130); detail: `updateProgress`.
+    static let updateProgressEvent = "pnv:app-update-progress"
+
+    /// Sends the progress and evaluates to whether the page shows it.
+    static func updateProgressScript(_ detail: [String: Any]) -> String {
+        eventScript(updateProgressEvent, detail: detail) + " !!window.__pnvHandlesUpdateProgress;"
+    }
+
+    /// Whether the page has edits that a restart would lose (#130). False for
+    /// a page that doesn't say (a PsyNeuView from before it).
+    static let unsavedWorkScript = "!!(window.__pnvHasUnsavedWork && window.__pnvHasUnsavedWork())"
+
     static let openSettingsEvent = "pnv:open-settings"
     /// Help ▸ Keyboard Shortcuts: the page's own reference opens (PsyNeuView#292).
     static let openShortcutsEvent = "pnv:open-shortcuts"
@@ -399,6 +428,8 @@ enum SettingsBridge {
         var switchTo: InstallSwitch.Decision? = nil
         /// An action to run once the reply is on its way (#121).
         var perform: Action? = nil
+        /// How this window's page says its menu items look now (#110).
+        var menuState: PageMenuState? = nil
     }
 
     @MainActor
@@ -471,6 +502,18 @@ enum SettingsBridge {
             host.installAppUpdate()
             return Outcome(reply: .success(snapshot(host)))
 
+        case "cancelUpdateRestart":
+            host.cancelUpdateRestart()
+            return Outcome(reply: .success(snapshot(host)))
+
+        case "retryUpdate":
+            host.retryUpdate()
+            return Outcome(reply: .success(snapshot(host)))
+
+        case "dismissUpdateFailure":
+            host.dismissUpdateFailure()
+            return Outcome(reply: .success(snapshot(host)))
+
         case "syncPnlSource":
             host.syncPsyNeuLinkSource()
             return Outcome(reply: .success(snapshot(host)))
@@ -489,6 +532,12 @@ enum SettingsBridge {
         case "dismissJustUpdated":
             host.dismissJustUpdated()
             return Outcome(reply: .success(snapshot(host)))
+
+        case "menuState":
+            guard let state = PageMenuState(body["state"]) else {
+                return fail("pnvSettings: 'menuState' needs a 'state' with 'items'")
+            }
+            return Outcome(reply: .success(["ok": true]), menuState: state)
 
         case "versionReport":
             let lines = host.versionReportLines()
@@ -563,6 +612,7 @@ enum SettingsBridge {
             "lastUpdateCheck": host.lastUpdateCheck.map(AppUpdateWatch.iso8601) ?? NSNull(),
             "justUpdated": host.justUpdated(),
             "actions": Action.allCases.map(\.rawValue),
+            "updateProgress": host.updateProgress(),
         ]
         if let auto = host.autoInstallUpdates { snap["autoInstallUpdates"] = auto }
         if let check = host.checkForUpdates { snap["checkForUpdates"] = check }

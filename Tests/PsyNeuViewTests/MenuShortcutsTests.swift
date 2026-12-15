@@ -36,10 +36,13 @@ final class MenuShortcutsTests: XCTestCase {
         XCTAssertFalse(MenuShortcuts.all.contains(MenuShortcuts.Binding("x", [.command, .control])))
     }
 
-    func testSaveAndUndoAreLeftToTheApp() {
+    func testSaveIsLeftToTheAppAndUndoGoesToIt() {
         let claimed = Set(MenuShortcuts.all.filter(\.isBareCommand).map(\.key))
         XCTAssertFalse(claimed.contains("s"), "Cmd+S must reach the editor's save")
-        XCTAssertFalse(claimed.contains("z"), "Cmd+Z must reach the model-wide undo")
+        // Cmd+Z is in the menu only as the page's own Undo (#110), which
+        // leaves it to a text field when the focus is in one.
+        XCTAssertEqual(MenuShortcuts.claimedForThePage[.undo], MenuShortcuts.Binding("z"))
+        XCTAssertEqual(MenuShortcuts.claimedForThePage[.openFromPath], MenuShortcuts.Binding("o"))
         XCTAssertFalse(claimed.contains("r"), "Cmd+R must not be swallowed by the menu")
     }
 
@@ -47,7 +50,7 @@ final class MenuShortcutsTests: XCTestCase {
         // PsyNeuView-archive#1112 wants these. Listing them in reservedForTheWebApp
         // means the menu cannot take one back before they are built.
         let claimed = Set(MenuShortcuts.all.filter(\.isBareCommand).map(\.key))
-        for key in ["i", "o", "f", "1", "2", "3", "4", "5", "6", "7", "9", "0"] {
+        for key in ["i", "f", "1", "2", "3", "4", "5", "6", "7", "9", "0"] {
             XCTAssertFalse(claimed.contains(key), "Cmd+\(key) was reserved for the web app")
         }
     }
