@@ -252,6 +252,7 @@ final class PageMenuTests: XCTestCase {
     /// passes on must not then be run by the menu, except for Undo and Redo
     /// and the three keys the page has no shortcut for.
     func testTheMenuLeavesThePagesKeysAlone() throws {
+        _ = NSApplication.shared  // AppKit runs a menu key's action through it
         let m = menus()
         let bar = MainMenu()
         bar.pageMenus = m
