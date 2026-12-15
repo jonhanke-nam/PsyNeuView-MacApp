@@ -15,19 +15,19 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.6.21</string>
+	<string>0.6.22-rc1</string>
 	<key>CFBundleVersion</key>
-	<string>0.6.21</string>
+	<string>0.6.22rc1</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<false/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>PsyNeuView listens only while you hold or click the microphone button to dictate. Your speech is turned into text on this Mac; no audio is kept or sent anywhere.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>PsyNeuView turns your dictation into text with Apple's speech recognition, on this Mac only. Nothing you say is sent to Apple or anyone else.</string>
-	<key>NSHighResolutionCapable</key>
-	<true/>
 	<key>SUAllowsAutomaticUpdates</key>
 	<true/>
 	<key>SUAutomaticallyUpdate</key>
