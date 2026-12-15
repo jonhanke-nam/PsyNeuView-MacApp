@@ -59,10 +59,43 @@ final class MenuParityTests: XCTestCase {
 
     func testThereIsATutorialsMenuRoutedToThePage() throws {
         let app = try appDelegate()
-        XCTAssertTrue(app.contains(#"NSMenu(title: "Tutorials")"#))
-        XCTAssertTrue(app.contains("routeToPage(.openTutorials)"))
-        XCTAssertTrue(app.contains("routeToPage(.restartPsyNeuView)"))
-        XCTAssertTrue(app.contains("routeToPage(.restartEngine)"))
+        XCTAssertTrue(app.contains(#"to: tutorialsMenu, title: "Tutorials and Walkthroughs…", action: #selector(showTutorials)"#))
+        XCTAssertTrue(app.contains("routeToPage(.init(command: .openTutorials))"))
+        XCTAssertTrue(app.contains("routeToPage(.init(command: .restartPsyNeuView))"))
+        XCTAssertTrue(app.contains("routeToPage(.init(command: .restartEngine))"))
+    }
+
+    /// The menu bar (#110): the page's menus in its order, then the app's own.
+    func testTheMenuBarsOrder() throws {
+        let app = try appDelegate()
+        let order = positions([
+            "mainMenu.addItem(appMenuItem)",
+            "for menu in [fileMenu, pageMenus.edit, viewMenu, tutorialsMenu] {",
+            "mainMenu.addItem(devMenuItem)",
+            "mainMenu.addItem(windowMenuItem)",
+            "mainMenu.addItem(helpMenuItem)",
+        ], in: app)
+        XCTAssertEqual(order, order.sorted())
+    }
+
+    /// One "Services" (#110): macOS's, in the app menu. Starting and stopping
+    /// the server is under Development, and restarting it is PsyNeuView ▸
+    /// Restart PsyNeuView, which asks about unsaved changes.
+    func testTheAppHasNoServicesMenuOfItsOwn() throws {
+        let app = try appDelegate()
+        XCTAssertEqual(app.components(separatedBy: #"NSMenu(title: "Services")"#).count - 1, 1)
+        XCTAssertTrue(app.contains(#"title: "Start Server", action: #selector(startServices)"#))
+        XCTAssertTrue(app.contains(#"title: "Stop Server", action: #selector(stopServices)"#))
+        XCTAssertFalse(app.contains("#selector(restartServices)"))
+    }
+
+    /// Stop Server asks first when a page has unsaved changes.
+    func testStoppingTheServerAsksAboutUnsavedChanges() throws {
+        let app = try appDelegate()
+        let start = try XCTUnwrap(app.range(of: "@objc func stopServices() {"))
+        let body = app[start.upperBound...].prefix(800)
+        let order = positions(["?.unsaved", "alertSecondButtonReturn else { return }", "processManager.stopAll()"], in: String(body))
+        XCTAssertEqual(order, order.sorted())
     }
 
     func testHideKeysAreDeclaredAndClashWithNothing() {

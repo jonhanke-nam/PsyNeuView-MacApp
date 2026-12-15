@@ -280,7 +280,7 @@ Before starting: `scripts/pnv-status` shows nothing you didn't expect;
     your home folder shown as `~`.
 13. Copy summary puts a short plain-text summary on the clipboard; the send
     option matches Settings ▸ Report a Problem ▸ send with.
-14. Stop the server (Services ▸ Stop Services) and open Report a Problem
+14. Stop the server (Development ▸ Stop Server) and open Report a Problem
     again: it still works without the page, and says the server is stopped.
 
 **Preferences surviving relaunch (#218)**
@@ -297,7 +297,7 @@ Before starting: `scripts/pnv-status` shows nothing you didn't expect;
     the folder and branch it would pull, enabled only when a checkout is
     running; the Development menu's developer items (Open Repo in Editor,
     Reveal Repo in Finder, Run Self-Check…) appear.
-18. Running a checkout: edit a file in it, Services ▸ Restart Services, and
+18. Running a checkout: edit a file in it, PsyNeuView ▸ Restart PsyNeuView, and
     the change is live. Turn developer mode off: the checkout item is
     hidden again, not greyed.
 

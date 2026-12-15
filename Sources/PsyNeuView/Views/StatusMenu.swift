@@ -82,10 +82,10 @@ final class StatusMenu {
         stopItem.isEnabled = false
         menu.addItem(stopItem)
 
-        // Restart
+        // Restart: through the page, which asks about unsaved changes first (#110)
         restartItem = NSMenuItem(
             title: "Restart",
-            action: #selector(AppDelegate.restartServices),
+            action: #selector(AppDelegate.restartPsyNeuViewFromMenu),
             keyEquivalent: "r"
         )
         restartItem.target = appDelegate
