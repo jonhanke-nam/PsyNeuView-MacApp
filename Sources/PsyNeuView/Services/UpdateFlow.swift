@@ -203,8 +203,9 @@ final class UpdateFlow {
     func cancelRestart() {
         guard restartWhenReady else { return }
         restartWhenReady = false
-        startPending = false
         if effects.downloadsWithoutAsking() {
+            // A start still waiting for an earlier session stays: without it
+            // the download would wait for the next hourly check (PsyNeuView#767).
             effects.log("Restart cancelled (you asked). The update still installs when you quit.")
             emit()
             return

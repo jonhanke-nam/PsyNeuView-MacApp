@@ -326,7 +326,9 @@ def install_and_set_up(app, candidates):
     say_start_time(version)
     check_signature(f"of {version}, after its first launch", required=remembers_clicks())
     # Its one-time offer of a tour covers the page, the update notice included.
-    wait("the page", page_is_up, 120)
+    # The offer is modal, so once it is up nothing behind it can be read: seeing
+    # either one means the page is up.
+    wait("the page", lambda: page_is_up() or "button: No thanks" in screen(), 120)
     try:
         press("^No thanks$", 30)
     except Failed:

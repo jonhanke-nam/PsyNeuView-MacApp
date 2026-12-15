@@ -12,7 +12,7 @@ final class ExportPage {
     let webView: WKWebView
     private let listener: NWListener
 
-    init(body: String = "") async throws {
+    init(body: String = "", pageCommands: Set<SettingsBridge.PageRequest> = [], lateCommandPatience: TimeInterval = 10) async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let html = """
             <!doctype html><title>PsyNeuView</title><p id="model">unsaved model</p>
@@ -37,8 +37,9 @@ final class ExportPage {
         try await ExportPage.wait("the test page's server") { listener.port != nil && listener.port != .any }
 
         let url = URL(string: "http://localhost:\(listener.port!.rawValue)/")!
-        let view = AppWindowView(url: url, pageSecret: nil)
+        let view = AppWindowView(url: url, pageCommandsOnLoad: pageCommands, pageSecret: nil)
         coordinator = view.makeCoordinator()
+        coordinator.lateCommandPatience = lateCommandPatience
         webView = view.makeWebView(coordinator)
         let web = webView
         try await ExportPage.wait("the page to load") {

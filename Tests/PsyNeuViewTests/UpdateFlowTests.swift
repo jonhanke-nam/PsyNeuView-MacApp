@@ -205,6 +205,46 @@ final class UpdateFlowTests: XCTestCase {
         XCTAssertEqual(w.starts, 1)
     }
 
+    /// Try again, then Cancel, while the failed download's session is still
+    /// ending: only the restart is cancelled (PsyNeuView#767). The download
+    /// used to wait for the next hourly check, though the notice said the
+    /// update still installs on quit.
+    func testCancelDuringARetryKeepsTheDownload() {
+        let w = World()
+        let flow = make(w)
+        startDownload("0.6.22", flow, w)
+        flow.requestInstall()
+        flow.failed(urlError(NSURLErrorNetworkConnectionLost))
+        XCTAssertEqual(flow.progress.state, .failed)
+        flow.retry()
+        XCTAssertTrue(flow.progress.restartWhenReady)
+        XCTAssertEqual(w.starts, 0, "the failed session hasn't ended")
+        flow.cancelRestart()
+        XCTAssertFalse(flow.progress.restartWhenReady)
+        w.busy = false
+        flow.sessionEnded()
+        XCTAssertEqual(w.starts, 1, "the download starts now, not at the next check")
+        startDownload("0.6.22", flow, w)
+        finish(flow, w)
+        XCTAssertEqual(w.ready, ["0.6.22"])
+        XCTAssertFalse(flow.restartWhenReady, "and nothing restarts")
+    }
+
+    /// With automatic install off only the click wanted it: nothing starts.
+    func testCancelDuringARetryWithAutomaticInstallOffStartsNothing() {
+        let w = World()
+        w.automatic = false
+        let flow = make(w)
+        w.busy = true
+        flow.requestInstall()
+        flow.cancelRestart()
+        w.busy = false
+        flow.sessionEnded()
+        flow.tick()
+        XCTAssertEqual(w.starts, 0)
+        XCTAssertEqual(flow.progress.state, .idle)
+    }
+
     /// An older update was being withdrawn for a newer one (#120) when
     /// Restart was clicked, and stayed after all.
     func testARestartHandledWhileWaitingForASessionStopsWaiting() {
