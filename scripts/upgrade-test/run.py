@@ -604,17 +604,22 @@ def diary_export(feed, offer):
     menu("^Diary…$")
     press("^Export to Markdown$")
     press("^Save$", 60, where="panel")
-    says(r"Saved diary-\S+\.md in ~", 60)
+
+    def exported():
+        return [os.path.join(d, n) for d in (f"{HOME}/Documents", f"{HOME}/Desktop", f"{HOME}/Downloads", HOME)
+                if os.path.isdir(d) for n in os.listdir(d) if re.fullmatch(r"diary-.*\.md", n)]
+    found = wait("the diary's file", exported, 60, 0.2)
     shot("diary-export-saved")
-    found = [os.path.join(d, n) for d in (f"{HOME}/Documents", f"{HOME}/Desktop", f"{HOME}/Downloads", HOME)
-             if os.path.isdir(d) for n in os.listdir(d) if re.fullmatch(r"diary-.*\.md", n)]
+    # The diary is a modal dialog, so accessibility sees the page's message
+    # only once it is closed.
+    press("^Close$")
+    says(r"Saved diary-\S+\.md in ~", 10)
     if len(found) != 1 or not open(found[0]).read().startswith("# "):
         raise Failed(f"the exported diary isn't where it was saved: {found}")
     if pid() != before or not page_is_up():
         raise Failed("the page or the app went away when the file was saved")
     if (api("/api/diary")["active"] or {}).get("id") != recording:
         raise Failed("the diary stopped recording when it was exported")
-    press("^Close$")
     return {"version": running_version()}
 
 
