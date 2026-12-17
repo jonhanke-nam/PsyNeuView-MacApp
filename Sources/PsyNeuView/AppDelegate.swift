@@ -298,6 +298,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         processManager.onStartPhase = { [weak self] phase, at in
             self?.startupProgress?.apply(phase, at: at)
         }
+        // The backend is installing a PsyNeuLink update, not just looking
+        // for one: compare it with installs, not with checks (#117).
+        processManager.onPsyNeuLinkInstall = { [weak self] in
+            self?.startupProgress?.backendAnnouncedPsyNeuLinkInstall()
+        }
 
         // Show app window when both services are ready
         processManager.onServiceReady = { [weak self] in

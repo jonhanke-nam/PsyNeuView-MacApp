@@ -18,9 +18,41 @@ struct StartupRecord: Codable, Equatable, Sendable {
     var steps: [String: Double]
     /// The whole start, in seconds.
     var total: Double
-    /// Whether the starting window said "Taking longer than usual".
+    /// Whether the starting window said the start was taking longer than
+    /// usual in any way: its note, or a step's row in orange (#117).
     var saidLongerThanUsual: Bool
     var outcome: Outcome
+    /// The steps whose rows turned orange, past their usual time; absent
+    /// when none did.
+    var stepsPastUsual: [String]? = nil
+    /// Absent on lines written before #117's kinds of start were fixed,
+    /// which `fixingKindBeforeTheFix` corrects when they are read.
+    var version: Int? = nil
+
+    static let currentVersion = 2
+
+    /// A start logged before the fix as "installing a PsyNeuLink update"
+    /// whatever happened: every start was. One whose update step took
+    /// less than `PsyNeuLinkUpdateOutcome.installedAtLeast` installed
+    /// nothing. It becomes what it was: a check, in a start after an
+    /// update when other steps wrote packages, a plain start otherwise.
+    /// A first start stays a first start, but its update step, filed as an
+    /// install whatever it did, becomes a check the same way.
+    /// The line in the file is left as it was written.
+    func fixingKindBeforeTheFix() -> StartupRecord {
+        guard version == nil, context == .pnlUpdate || context == .firstStart else { return self }
+        let check = ProgressStep.checkPsyNeuLinkUpdate.rawValue
+        let install = ProgressStep.installPsyNeuLinkUpdate.rawValue
+        if let seconds = steps[install], seconds >= PsyNeuLinkUpdateOutcome.installedAtLeast { return self }
+        var fixed = self
+        if let seconds = fixed.steps.removeValue(forKey: install) { fixed.steps[check] = seconds }
+        if context == .firstStart { return fixed }
+        let wroteNewFiles = ProgressStep.writesNewFiles.contains { step in
+            step != .installPsyNeuLinkUpdate && steps[step.rawValue] != nil
+        }
+        fixed.context = wroteNewFiles ? .afterUpdate : .plain
+        return fixed
+    }
 }
 
 /// Every start's times, kept on this Mac only (#117).
@@ -68,9 +100,10 @@ enum StartupTimesLog {
         return String(data: data, encoding: .utf8)
     }
 
-    /// The record a line holds, or nil for a line this app can't read.
+    /// The record a line holds, or nil for a line this app can't read. A
+    /// line from before #117's fix comes back with its kind corrected.
     static func record(_ line: String) -> StartupRecord? {
-        try? decoder().decode(StartupRecord.self, from: Data(line.utf8))
+        (try? decoder().decode(StartupRecord.self, from: Data(line.utf8)))?.fixingKindBeforeTheFix()
     }
 
     /// The file's lines after adding one: the last `keep`, oldest first.
@@ -151,7 +184,11 @@ enum StartupTimesLog {
         var line = "\(when(r.date, timeZone: timeZone)) · \(r.context.title) · \(seconds(r.total)) · "
             + "\(r.outcome.rawValue) · app \(r.app)"
         if let v = r.psyNeuView { line += ", PsyNeuView \(v)" }
-        if r.saidLongerThanUsual { line += " · said \"Taking longer than usual\"" }
+        if r.saidLongerThanUsual {
+            line += " · said it was taking longer than usual"
+            let steps = (r.stepsPastUsual ?? []).compactMap { ProgressStep(rawValue: $0)?.title }
+            if !steps.isEmpty { line += " (\(steps.joined(separator: ", ")))" }
+        }
         return line
     }
 

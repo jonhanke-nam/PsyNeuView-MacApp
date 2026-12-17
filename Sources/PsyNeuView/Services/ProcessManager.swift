@@ -41,6 +41,10 @@ final class ProcessManager {
     /// pipe's thread, before the hop to the main actor, so a busy main thread
     /// can't shift a step boundary.
     var onStartPhase: ((StartPhase, Date) -> Void)?
+    /// Called when the backend logs that it is installing a ready
+    /// PsyNeuLink update at start (#117): the check in progress is an
+    /// install, which takes minutes rather than a second.
+    var onPsyNeuLinkInstall: (() -> Void)?
     /// The launch step by step, for the boot report (#215): the app's
     /// checklist, asked for when the report is written.
     var bootSteps: (() -> [BootReport.StepTiming])?
@@ -48,13 +52,25 @@ final class ProcessManager {
     private var didNotifyReady = false
     /// The backend's standard output, split into lines across chunks (#232).
     private var stdoutLines = LineSplitter()
+    /// Its standard error, where its log lines go, split the same way.
+    private var stderrLines = LineSplitter()
 
     /// Hand each phase line in a chunk of backend output to `onStartPhase`.
     private func readStartPhases(from chunk: String, at now: Date) {
         for line in stdoutLines.lines(from: chunk) {
             if let phase = StartPhase.parse(line) {
                 onStartPhase?(phase, now)
+            } else if PsyNeuLinkUpdateOutcome.announcesInstall(line) {
+                onPsyNeuLinkInstall?()
             }
+        }
+    }
+
+    /// Look for the line that says a PsyNeuLink update is being installed
+    /// (#117) in a chunk of the backend's log output.
+    private func readInstallAnnouncement(from chunk: String) {
+        for line in stderrLines.lines(from: chunk) where PsyNeuLinkUpdateOutcome.announcesInstall(line) {
+            onPsyNeuLinkInstall?()
         }
     }
 
@@ -322,6 +338,7 @@ final class ProcessManager {
 
         let logCollector = self.logCollector
         stdoutLines = LineSplitter()
+        stderrLines = LineSplitter()
 
         let process = try Shell.launch(
             executablePath: venvPython.path,
@@ -344,6 +361,7 @@ final class ProcessManager {
                 let trimmed = text.trimmingCharacters(in: .newlines)
                 Task { @MainActor [weak self] in
                     logCollector.add(trimmed, source: .backend)
+                    self?.readInstallAnnouncement(from: text)
                     if let last = trimmed.split(separator: "\n").last(where: {
                         !$0.trimmingCharacters(in: .whitespaces).isEmpty
                     }) {

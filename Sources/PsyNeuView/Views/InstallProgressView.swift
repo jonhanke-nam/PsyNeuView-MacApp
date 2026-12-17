@@ -114,7 +114,9 @@ struct InstallProgressView: View {
             let clock = ProgressEstimate.clock(elapsed)
             guard let usual = progress.usual(state.step) else { return clock }
             // "usually about 30 s after an update": like with like (#117).
-            let kind = progress.context(for: state.step).usualSuffix
+            // The install row says what it is already; the suffix would
+            // only push the time off the end of the row.
+            let kind = state.step == .installPsyNeuLinkUpdate ? "" : progress.context(for: state.step).usualSuffix
             return "\(clock) · \(ProgressEstimate.usualPhrase(seconds: usual))\(kind)"
         case .done(let seconds):
             return ProgressEstimate.clock(seconds)

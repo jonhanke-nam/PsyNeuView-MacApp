@@ -29,7 +29,11 @@ enum ProgressStep: String, CaseIterable, Codable, Sendable {
     case updatePythonPackages
     // Every start (#232): the server, as it reports its own phases.
     case startServer
-    /// Shown only when the backend begins one (#232): it can take minutes.
+    /// The backend's start-time look for a ready PsyNeuLink update (#232),
+    /// when it finds nothing to install: about a second (#117).
+    case checkPsyNeuLinkUpdate
+    /// Shown only when the backend really installs one (#232, #117): on
+    /// this Mac it takes 78 to 87 s.
     case installPsyNeuLinkUpdate
     case loadPsyNeuLink
     case warmModelRunner
@@ -52,6 +56,7 @@ enum ProgressStep: String, CaseIterable, Codable, Sendable {
         case .rebuildFrontend: return "Rebuilding the interface"
         case .updatePythonPackages: return "Updating Python packages"
         case .startServer: return "Starting the server"
+        case .checkPsyNeuLinkUpdate: return "Checking for a PsyNeuLink update"
         case .installPsyNeuLinkUpdate: return "Installing the PsyNeuLink update"
         case .loadPsyNeuLink: return "Loading PsyNeuLink"
         case .warmModelRunner: return "Warming up the model runner"
@@ -82,6 +87,7 @@ enum ProgressStep: String, CaseIterable, Codable, Sendable {
         case .rebuildFrontend: return 8...90
         case .updatePythonPackages: return 2...300
         case .startServer: return 2...30
+        case .checkPsyNeuLinkUpdate: return 1...10
         case .installPsyNeuLinkUpdate: return 60...400
         case .loadPsyNeuLink: return 2...40
         case .warmModelRunner: return 1...15
@@ -96,7 +102,7 @@ enum ProgressStep: String, CaseIterable, Codable, Sendable {
     /// Every step of a server start, the optional one included, for telling
     /// "how long has the server been starting" (#228).
     static let allServerSteps: Set<ProgressStep> =
-        [.startServer, .installPsyNeuLinkUpdate, .loadPsyNeuLink, .warmModelRunner]
+        [.startServer, .checkPsyNeuLinkUpdate, .installPsyNeuLinkUpdate, .loadPsyNeuLink, .warmModelRunner]
 
     /// Steps that write new Python packages — the ones after which the next
     /// server start is slow on a Mac whose security software inspects each
@@ -196,7 +202,8 @@ enum StartContext: String, CaseIterable, Codable, Sendable {
     /// After an app or PsyNeuView update, a repair, or a pull that brought
     /// new packages: a step in `ProgressStep.writesNewFiles` ran.
     case afterUpdate
-    /// The backend is installing a PsyNeuLink update during this start.
+    /// The backend installed a PsyNeuLink update during this start: not
+    /// merely looked for one (#117). Every start looks; most find nothing.
     case pnlUpdate
     /// The first start after installing PsyNeuView.
     case firstStart
@@ -228,6 +235,52 @@ enum StartContext: String, CaseIterable, Codable, Sendable {
     static func isKnownSlow(_ step: ProgressStep, in context: StartContext) -> Bool {
         if ProgressStep.writesNewFiles.contains(step) { return true }
         return step == .loadPsyNeuLink && context != .plain
+    }
+}
+
+/// Whether the backend's start-time PsyNeuLink update step installed
+/// anything (#117).
+///
+/// The backend begins this step on every start, and most of the time finds
+/// nothing to install and ends it within a second or two. The app used to
+/// treat every start that began it as an install, so "usual" for an install
+/// mixed 1 s checks with 80 s installs and promised "about 1 s" during an
+/// 80 s install. The step now starts out as a check, and becomes an install
+/// once the backend says it is installing.
+enum PsyNeuLinkUpdateOutcome {
+    /// What the backend logs the moment it starts installing a ready update
+    /// (PsyNeuView `pnl_updates.run_at_start`), before the long part.
+    static let announcement = "pnl_updates: installing the ready update before starting"
+
+    /// A check that has run this long without the announcement is taken
+    /// for an install, in case the announcement never arrives: checks on
+    /// this Mac took 0.7 to 2.8 s, installs 78 to 87 s. The same line sorts
+    /// the times recorded before #117 was fixed.
+    static let installedAtLeast: Double = 15
+
+    static func announcesInstall(_ line: String) -> Bool {
+        line.contains(announcement)
+    }
+
+    /// Whether a step that ended installed something. "failed…" never did,
+    /// announced or not: an install that fails offline ends in a second or
+    /// two, and counting it would bring "usually about 1 s" back. Otherwise
+    /// the announcement settles it. Without it, "…; pulled 2 checkout(s)"
+    /// means only checkouts were pulled. Any other `end` is an install, as
+    /// it always was before.
+    static func installed(endDetail detail: String?, announced: Bool) -> Bool {
+        if failed(endDetail: detail) { return false }
+        if announced { return true }
+        guard let detail else { return true }
+        if detail.range(of: #"; pulled \d+ checkout"#, options: .regularExpression) != nil { return false }
+        return true
+    }
+
+    /// Whether the step ended in failure. Its time is no one's usual: not
+    /// an install's, and not a check's either (it may have run until a
+    /// network timeout).
+    static func failed(endDetail detail: String?) -> Bool {
+        detail?.hasPrefix("failed") ?? false
     }
 }
 
@@ -529,7 +582,12 @@ struct StepHistory: Equatable, ExpressibleByDictionaryLiteral {
 /// `progressStepTimings`, is read for migration and left as it was.
 /// Nothing else in the app's settings is touched.
 struct StepTimings {
-    static let key = "progressStepTimingsByContext"
+    /// Written from the fix for #117 on: the same shape as `byContextKey`.
+    static let key = "progressStepTimingsByStartKind"
+    /// Before that fix: every start that looked for a PsyNeuLink update
+    /// was filed as installing one. Read, filtered (`beforeTheFix`), never
+    /// written again.
+    static let byContextKey = "progressStepTimingsByContext"
     /// Before #117: step name -> durations, with no kind of start.
     static let legacyKey = "progressStepTimings"
     /// Set when packages were written and no start has finished since, so
@@ -549,15 +607,65 @@ struct StepTimings {
                 if let step = ProgressStep(rawValue: name) { result.legacy[step] = times }
             }
         }
-        if let stored = defaults.dictionary(forKey: Self.key) as? [String: [String: [Double]]] {
-            for (contextName, steps) in stored {
-                guard let context = StartContext(rawValue: contextName) else { continue }
-                for (name, times) in steps {
-                    if let step = ProgressStep(rawValue: name) { result.byContext[context, default: [:]][step] = times }
+        // The times from before the fix first, then the ones since: the
+        // most recent `historyLimit` of the two make "usual".
+        let before = Self.beforeTheFix(Self.parse(defaults.dictionary(forKey: Self.byContextKey)))
+        let since = Self.parse(defaults.dictionary(forKey: Self.key))
+        for context in StartContext.allCases {
+            for step in ProgressStep.allCases {
+                let runs = (before[context]?[step] ?? []) + (since[context]?[step] ?? [])
+                if !runs.isEmpty {
+                    result.byContext[context, default: [:]][step] = Array(runs.suffix(ProgressEstimate.historyLimit))
                 }
             }
         }
         return result
+    }
+
+    /// Stored times by kind of start and step name, as typed values; names
+    /// this app doesn't know are passed over.
+    static func parse(_ stored: [String: Any]?) -> [StartContext: [ProgressStep: [Double]]] {
+        guard let stored = stored as? [String: [String: [Double]]] else { return [:] }
+        var result: [StartContext: [ProgressStep: [Double]]] = [:]
+        for (contextName, steps) in stored {
+            guard let context = StartContext(rawValue: contextName) else { continue }
+            for (name, times) in steps {
+                if let step = ProgressStep(rawValue: name) { result[context, default: [:]][step] = times }
+            }
+        }
+        return result
+    }
+
+    /// The times recorded before #117 was fixed, with what they got wrong
+    /// left out. Every start went into the PsyNeuLink-update kind, so that
+    /// kind's lists mixed starts that installed nothing with ones that
+    /// installed an update. Kept from it: only the update step's runs of
+    /// `PsyNeuLinkUpdateOutcome.installedAtLeast` or more, which were real
+    /// installs. Its short runs and its PsyNeuLink loads can't be told
+    /// apart by kind, and are dropped: a few starts relearn them.
+    ///
+    /// A first start stayed a first start, but its update step was filed
+    /// as an install whether it installed or only checked, so its short
+    /// runs of that step are dropped the same way; its other steps are
+    /// kept. The other kinds were filed correctly and are kept as they are.
+    static func beforeTheFix(
+        _ old: [StartContext: [ProgressStep: [Double]]]
+    ) -> [StartContext: [ProgressStep: [Double]]] {
+        var kept = old
+        kept[.pnlUpdate] = nil
+        let installs = realInstalls(old[.pnlUpdate]?[.installPsyNeuLinkUpdate])
+        if !installs.isEmpty { kept[.pnlUpdate] = [.installPsyNeuLinkUpdate: installs] }
+        if var first = kept[.firstStart] {
+            let firstInstalls = realInstalls(first[.installPsyNeuLinkUpdate])
+            first[.installPsyNeuLinkUpdate] = firstInstalls.isEmpty ? nil : firstInstalls
+            kept[.firstStart] = first.isEmpty ? nil : first
+        }
+        return kept
+    }
+
+    /// The runs long enough to have installed something.
+    private static func realInstalls(_ runs: [Double]?) -> [Double] {
+        (runs ?? []).filter { $0 >= PsyNeuLinkUpdateOutcome.installedAtLeast }
     }
 
     func record(_ step: ProgressStep, seconds: Double, context: StartContext = .plain) {
