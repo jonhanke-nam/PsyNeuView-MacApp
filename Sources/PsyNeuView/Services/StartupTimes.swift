@@ -21,6 +21,31 @@ struct StartupRecord: Codable, Equatable, Sendable {
     /// Whether the starting window said "Taking longer than usual".
     var saidLongerThanUsual: Bool
     var outcome: Outcome
+    /// Absent on lines written before #117's kinds of start were fixed,
+    /// which `fixingKindBeforeTheFix` corrects when they are read.
+    var version: Int? = nil
+
+    static let currentVersion = 2
+
+    /// A start logged before the fix as "installing a PsyNeuLink update"
+    /// whatever happened: every start was. One whose update step took
+    /// less than `PsyNeuLinkUpdateOutcome.installedAtLeast` installed
+    /// nothing. It becomes what it was: a check, in a start after an
+    /// update when other steps wrote packages, a plain start otherwise.
+    /// The line in the file is left as it was written.
+    func fixingKindBeforeTheFix() -> StartupRecord {
+        guard version == nil, context == .pnlUpdate else { return self }
+        let check = ProgressStep.checkPsyNeuLinkUpdate.rawValue
+        let install = ProgressStep.installPsyNeuLinkUpdate.rawValue
+        if let seconds = steps[install], seconds >= PsyNeuLinkUpdateOutcome.installedAtLeast { return self }
+        var fixed = self
+        if let seconds = fixed.steps.removeValue(forKey: install) { fixed.steps[check] = seconds }
+        let wroteNewFiles = ProgressStep.writesNewFiles.contains { step in
+            step != .installPsyNeuLinkUpdate && steps[step.rawValue] != nil
+        }
+        fixed.context = wroteNewFiles ? .afterUpdate : .plain
+        return fixed
+    }
 }
 
 /// Every start's times, kept on this Mac only (#117).
@@ -68,9 +93,10 @@ enum StartupTimesLog {
         return String(data: data, encoding: .utf8)
     }
 
-    /// The record a line holds, or nil for a line this app can't read.
+    /// The record a line holds, or nil for a line this app can't read. A
+    /// line from before #117's fix comes back with its kind corrected.
     static func record(_ line: String) -> StartupRecord? {
-        try? decoder().decode(StartupRecord.self, from: Data(line.utf8))
+        (try? decoder().decode(StartupRecord.self, from: Data(line.utf8)))?.fixingKindBeforeTheFix()
     }
 
     /// The file's lines after adding one: the last `keep`, oldest first.

@@ -53,6 +53,8 @@ final class InstallProgress {
     @ObservationIgnored private var beganIn: [ProgressStep: StartContext] = [:]
     /// Whether "Taking longer than usual" was shown, for the startup log.
     @ObservationIgnored private(set) var saidLongerThanUsual = false
+    /// The backend said it is installing a PsyNeuLink update (#117).
+    @ObservationIgnored private(set) var psyNeuLinkInstallAnnounced = false
     /// Whether this start has been written to the startup log already.
     @ObservationIgnored var logged = false
 
@@ -251,6 +253,7 @@ final class InstallProgress {
     }
 
     func estimate(at now: Date = Date()) -> ProgressEstimate.Estimate {
+        takeALongCheckForAnInstall(at: now)
         let runs = Dictionary(uniqueKeysWithValues: steps.map { ($0, self.runs($0)) })
         let estimate = ProgressEstimate.estimate(states(at: now), history: runs, knownSlow: knownSlowSteps)
         // The window says "Taking longer than usual" whenever this is set.
@@ -296,13 +299,24 @@ extension InstallProgress {
         case (.migrate, .end), (.migrate, .skip):
             break
         case (.pnlUpdate, .begin):
-            insert(.installPsyNeuLinkUpdate, after: .startServer)
+            // A check until the backend says it is installing (#117).
+            insert(.checkPsyNeuLinkUpdate, after: .startServer)
             finish(.startServer, at: now)
-            begin(.installPsyNeuLinkUpdate, at: now)
+            begin(.checkPsyNeuLinkUpdate, at: now)
+            if psyNeuLinkInstallAnnounced { becomeInstall() }
         case (.pnlUpdate, .end):
-            finish(.installPsyNeuLinkUpdate, at: now, seconds: phase.elapsed)
+            if PsyNeuLinkUpdateOutcome.installed(endDetail: phase.detail, announced: psyNeuLinkInstallAnnounced) {
+                becomeInstall()
+                finish(.installPsyNeuLinkUpdate, at: now, seconds: phase.elapsed)
+            } else {
+                becomeCheck()
+                finish(.checkPsyNeuLinkUpdate, at: now, seconds: phase.elapsed)
+            }
         case (.pnlUpdate, .skip):
-            break
+            // Nothing to install: a check, timed like one, closed now
+            // rather than left running until the import begins.
+            becomeCheck()
+            finish(.checkPsyNeuLinkUpdate, at: now)
         case (.importPsyNeuLink, .begin):
             finishServerStepsBefore(.loadPsyNeuLink, at: now)
             begin(.loadPsyNeuLink, at: now)
@@ -330,7 +344,8 @@ extension InstallProgress {
         }
         // The backend's own clock for the phase, for the report (#215).
         if phase.event == .end, let seconds = phase.elapsed {
-            let under: ProgressStep = phase.step ?? .startServer
+            var under: ProgressStep = phase.step ?? .startServer
+            if under == .installPsyNeuLinkUpdate && statuses[under] == nil { under = .checkPsyNeuLinkUpdate }
             let id = phase.phase == .ready ? "backend-total" : "backend/\(phase.phase.rawValue)"
             let title = phase.phase == .ready ? "backend: ready, total" : phase.title
             note(Detail(id: id, title: title, seconds: seconds, bytes: nil), under: under)
@@ -353,6 +368,48 @@ extension InstallProgress {
                 break
             }
         }
+    }
+
+    /// The backend said it is installing a PsyNeuLink update (#117): the
+    /// check in progress is an install, and is compared with installs.
+    /// Its log line and the phase lines come on different pipes, so this
+    /// can arrive before the check begins; the check then begins as one.
+    func backendAnnouncedPsyNeuLinkInstall() {
+        psyNeuLinkInstallAnnounced = true
+        if case .running = statuses[.checkPsyNeuLinkUpdate] { becomeInstall() }
+    }
+
+    /// A check that runs past `PsyNeuLinkUpdateOutcome.installedAtLeast`
+    /// is an install whose announcement hasn't arrived. Its `end` line
+    /// still decides in the end.
+    private func takeALongCheckForAnInstall(at now: Date) {
+        guard case .running(let since) = statuses[.checkPsyNeuLinkUpdate],
+              now.timeIntervalSince(since) >= PsyNeuLinkUpdateOutcome.installedAtLeast else { return }
+        becomeInstall()
+    }
+
+    /// Turn the check, wherever it stands, into the install step, in the
+    /// install kind of start.
+    private func becomeInstall() {
+        guard let status = statuses[.checkPsyNeuLinkUpdate] else { return }
+        replace(.checkPsyNeuLinkUpdate, with: .installPsyNeuLinkUpdate, status: status)
+        beganIn[.installPsyNeuLinkUpdate] = baseContext == .firstStart ? .firstStart : .pnlUpdate
+    }
+
+    /// Turn an install that installed nothing back into the check, in the
+    /// kind of start it began in.
+    private func becomeCheck() {
+        guard let status = statuses[.installPsyNeuLinkUpdate] else { return }
+        replace(.installPsyNeuLinkUpdate, with: .checkPsyNeuLinkUpdate, status: status)
+        beganIn[.checkPsyNeuLinkUpdate] = currentContext
+    }
+
+    private func replace(_ old: ProgressStep, with new: ProgressStep, status: Tracked) {
+        if let index = steps.firstIndex(of: old) { steps[index] = new }
+        statuses[old] = nil
+        statuses[new] = status
+        if let notes = details.removeValue(forKey: old) { details[new, default: []] += notes }
+        beganIn[old] = nil
     }
 
     /// Close the server steps that come before `step` in the list and are
@@ -386,7 +443,8 @@ extension InstallProgress {
         }
         return StartupRecord(
             date: startedAt, app: appVersion, psyNeuView: psyNeuViewVersion, context: currentContext,
-            steps: times, total: elapsed(at: now), saidLongerThanUsual: saidLongerThanUsual, outcome: outcome)
+            steps: times, total: elapsed(at: now), saidLongerThanUsual: saidLongerThanUsual, outcome: outcome,
+            version: StartupRecord.currentVersion)
     }
 }
 
