@@ -349,8 +349,11 @@ above has roughly tripled on this Mac, and the cause is outside the app.
 A hard link to a library the agent had just checked loaded fast (7 to 9 s
 for the whole import), but not reliably: when the earlier copy had been
 checked more than a few minutes before, the link was as slow as a new file.
-An app update builds its environment long after the old one was checked,
-so linking is not shipped. What would avoid the cost: carry the
+Creating a link also changes the file's metadata, which seems to make the
+agent check it again; an app update builds its environment long after the
+old one was checked, so linking is not shipped. Files left untouched keep
+most of their standing: the previous environment, not loaded for 29 hours,
+imported PsyNeuLink in 16.5 s (then 3.4 s). What would avoid most of the cost: carry the
 environment's files forward across app updates instead of writing them
 anew (an owner decision: it changes how a fallback to the previous version
 works), or exclude the app's environments from the agent's on-load check
