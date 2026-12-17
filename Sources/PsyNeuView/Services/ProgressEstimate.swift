@@ -262,17 +262,25 @@ enum PsyNeuLinkUpdateOutcome {
         line.contains(announcement)
     }
 
-    /// Whether a step that ended installed something. The announcement
-    /// settles it. Without it, the backend's `end` detail does: "failed…"
-    /// with no announcement failed before installing, and "…; pulled 2
-    /// checkout(s)" means only checkouts were pulled. Any other `end` is an
-    /// install, as it always was before.
+    /// Whether a step that ended installed something. "failed…" never did,
+    /// announced or not: an install that fails offline ends in a second or
+    /// two, and counting it would bring "usually about 1 s" back. Otherwise
+    /// the announcement settles it. Without it, "…; pulled 2 checkout(s)"
+    /// means only checkouts were pulled. Any other `end` is an install, as
+    /// it always was before.
     static func installed(endDetail detail: String?, announced: Bool) -> Bool {
+        if failed(endDetail: detail) { return false }
         if announced { return true }
         guard let detail else { return true }
-        if detail.hasPrefix("failed") { return false }
         if detail.range(of: #"; pulled \d+ checkout"#, options: .regularExpression) != nil { return false }
         return true
+    }
+
+    /// Whether the step ended in failure. Its time is no one's usual: not
+    /// an install's, and not a check's either (it may have run until a
+    /// network timeout).
+    static func failed(endDetail detail: String?) -> Bool {
+        detail?.hasPrefix("failed") ?? false
     }
 }
 
@@ -634,17 +642,30 @@ struct StepTimings {
     /// installed an update. Kept from it: only the update step's runs of
     /// `PsyNeuLinkUpdateOutcome.installedAtLeast` or more, which were real
     /// installs. Its short runs and its PsyNeuLink loads can't be told
-    /// apart by kind, and are dropped: a few starts relearn them. The other
-    /// kinds were filed correctly and are kept as they are.
+    /// apart by kind, and are dropped: a few starts relearn them.
+    ///
+    /// A first start stayed a first start, but its update step was filed
+    /// as an install whether it installed or only checked, so its short
+    /// runs of that step are dropped the same way; its other steps are
+    /// kept. The other kinds were filed correctly and are kept as they are.
     static func beforeTheFix(
         _ old: [StartContext: [ProgressStep: [Double]]]
     ) -> [StartContext: [ProgressStep: [Double]]] {
         var kept = old
         kept[.pnlUpdate] = nil
-        let installs = (old[.pnlUpdate]?[.installPsyNeuLinkUpdate] ?? [])
-            .filter { $0 >= PsyNeuLinkUpdateOutcome.installedAtLeast }
+        let installs = realInstalls(old[.pnlUpdate]?[.installPsyNeuLinkUpdate])
         if !installs.isEmpty { kept[.pnlUpdate] = [.installPsyNeuLinkUpdate: installs] }
+        if var first = kept[.firstStart] {
+            let firstInstalls = realInstalls(first[.installPsyNeuLinkUpdate])
+            first[.installPsyNeuLinkUpdate] = firstInstalls.isEmpty ? nil : firstInstalls
+            kept[.firstStart] = first.isEmpty ? nil : first
+        }
         return kept
+    }
+
+    /// The runs long enough to have installed something.
+    private static func realInstalls(_ runs: [Double]?) -> [Double] {
+        (runs ?? []).filter { $0 >= PsyNeuLinkUpdateOutcome.installedAtLeast }
     }
 
     func record(_ step: ProgressStep, seconds: Double, context: StartContext = .plain) {

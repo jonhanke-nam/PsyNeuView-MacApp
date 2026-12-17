@@ -36,14 +36,17 @@ struct StartupRecord: Codable, Equatable, Sendable {
     /// less than `PsyNeuLinkUpdateOutcome.installedAtLeast` installed
     /// nothing. It becomes what it was: a check, in a start after an
     /// update when other steps wrote packages, a plain start otherwise.
+    /// A first start stays a first start, but its update step, filed as an
+    /// install whatever it did, becomes a check the same way.
     /// The line in the file is left as it was written.
     func fixingKindBeforeTheFix() -> StartupRecord {
-        guard version == nil, context == .pnlUpdate else { return self }
+        guard version == nil, context == .pnlUpdate || context == .firstStart else { return self }
         let check = ProgressStep.checkPsyNeuLinkUpdate.rawValue
         let install = ProgressStep.installPsyNeuLinkUpdate.rawValue
         if let seconds = steps[install], seconds >= PsyNeuLinkUpdateOutcome.installedAtLeast { return self }
         var fixed = self
         if let seconds = fixed.steps.removeValue(forKey: install) { fixed.steps[check] = seconds }
+        if context == .firstStart { return fixed }
         let wroteNewFiles = ProgressStep.writesNewFiles.contains { step in
             step != .installPsyNeuLinkUpdate && steps[step.rawValue] != nil
         }

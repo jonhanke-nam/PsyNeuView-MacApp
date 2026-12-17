@@ -50,6 +50,8 @@ final class StartupTimesTests: XCTestCase {
                 events[next].1(progress, at(events[next].0))
                 next += 1
             }
+            // The model's own timer, on the test's clock.
+            progress.takeALongCheckForAnInstall(at: at(t))
             if progress.estimate(at: at(t)).overrunning { late.append(t) }
             for step in progress.steps { _ = progress.isPastUsual(step, at: at(t)) }
             t += 0.5
@@ -328,9 +330,12 @@ final class StartupTimesTests: XCTestCase {
         let progress = InstallProgress(steps: ProgressPlan.steps(for: .start), startedAt: t0, history: history)
         progress.begin(.startServer, at: at(0))
         progress.apply(line("PNV-START pnl-update begin"), at: at(1))
-        _ = progress.estimate(at: at(15))
-        XCTAssertEqual(progress.currentStep, .checkPsyNeuLinkUpdate)
+        // Drawing the window changes nothing; the model's timer does.
         _ = progress.estimate(at: at(16))
+        XCTAssertEqual(progress.currentStep, .checkPsyNeuLinkUpdate)
+        progress.takeALongCheckForAnInstall(at: at(15))
+        XCTAssertEqual(progress.currentStep, .checkPsyNeuLinkUpdate)
+        progress.takeALongCheckForAnInstall(at: at(16))
         XCTAssertEqual(progress.currentStep, .installPsyNeuLinkUpdate)
         XCTAssertEqual(progress.currentContext, .pnlUpdate)
         // The end says it only pulled a checkout: a check after all.
@@ -342,7 +347,11 @@ final class StartupTimesTests: XCTestCase {
     }
 
     func testWhatCountsAsAnInstall() {
-        XCTAssertTrue(PsyNeuLinkUpdateOutcome.installed(endDetail: "failed: no network", announced: true))
+        // A failed install installed nothing, announced or not.
+        XCTAssertFalse(PsyNeuLinkUpdateOutcome.installed(endDetail: "failed: no network", announced: true))
+        XCTAssertTrue(PsyNeuLinkUpdateOutcome.failed(endDetail: "failed: no network"))
+        XCTAssertFalse(PsyNeuLinkUpdateOutcome.failed(endDetail: nil))
+        XCTAssertTrue(PsyNeuLinkUpdateOutcome.installed(endDetail: nil, announced: true))
         XCTAssertTrue(PsyNeuLinkUpdateOutcome.installed(endDetail: "Updated PrincetonUniversity/PsyNeuLink @ devel.",
                                                         announced: false))
         XCTAssertTrue(PsyNeuLinkUpdateOutcome.installed(endDetail: nil, announced: false))
@@ -354,6 +363,115 @@ final class StartupTimesTests: XCTestCase {
             "INFO:     app.services.pnl_updates: pnl_updates: installing the ready update before starting"))
         XCTAssertFalse(PsyNeuLinkUpdateOutcome.announcesInstall(
             "INFO:     app.services.startup_phases: Installing a ready PsyNeuLink update…"))
+    }
+
+    func testFastFailedInstallsDoNotBecomeTheUsualInstall() {
+        // Offline, each start announces the ready update and fails in a
+        // second or two; then one start installs it in 80 s.
+        var stored: [StartContext: [ProgressStep: [Double]]] = [:]
+        var marked: [StartContext] = []
+        func start(_ end: String, elapsed: Double) -> InstallProgress {
+            let progress = InstallProgress(
+                steps: ProgressPlan.steps(for: .start), startedAt: t0, history: StepHistory(byContext: stored),
+                record: { step, seconds, kind in stored[kind, default: [:]][step, default: []].append(seconds) },
+                onNewFiles: { marked.append($0) })
+            progress.begin(.startServer, at: at(0))
+            progress.apply(line("PNV-START pnl-update begin"), at: at(1))
+            progress.backendAnnouncedPsyNeuLinkInstall()
+            progress.apply(line("PNV-START pnl-update end elapsed=\(elapsed) detail=\(end)"), at: at(1 + elapsed))
+            return progress
+        }
+        for elapsed in [1.2, 2.5, 1.8, 3.0] {
+            let failed = start("failed%3A%20no%20network", elapsed: elapsed)
+            XCTAssertEqual(failed.statuses[.checkPsyNeuLinkUpdate], .done(seconds: elapsed))
+            XCTAssertNil(failed.statuses[.installPsyNeuLinkUpdate])
+            XCTAssertEqual(failed.currentContext, .plain)
+            XCTAssertEqual(failed.startRecord(at: at(10), outcome: .started, appVersion: "x",
+                                              psyNeuViewVersion: nil)?.context, .plain)
+        }
+        // Not an install, not a check, no new files.
+        XCTAssertNil(stored[.pnlUpdate])
+        XCTAssertNil(stored[.plain]?[.checkPsyNeuLinkUpdate])
+        XCTAssertEqual(marked, [])
+
+        let installed = start("Updated%20PsyNeuLink", elapsed: 80)
+        XCTAssertEqual(installed.currentContext, .pnlUpdate)
+        XCTAssertEqual(stored[.pnlUpdate]?[.installPsyNeuLinkUpdate], [80])
+        XCTAssertEqual(marked, [.afterUpdate])
+
+        // The next install is told the real time, not "about 2 s".
+        let next = InstallProgress(steps: ProgressPlan.steps(for: .start), startedAt: t0,
+                                   history: StepHistory(byContext: stored))
+        next.begin(.startServer, at: at(0))
+        next.backendAnnouncedPsyNeuLinkInstall()
+        next.apply(line("PNV-START pnl-update begin"), at: at(1))
+        XCTAssertEqual(next.usual(.installPsyNeuLinkUpdate), 80)
+        XCTAssertFalse(next.isPastUsual(.installPsyNeuLinkUpdate, at: at(60)))
+    }
+
+    func testOldFirstStartChecksAreNotKeptAsInstalls() throws {
+        // Before the fix a first start filed its 1 s check as an install.
+        let old: [String: [String: [Double]]] = [
+            "firstStart": ["installPsyNeuLinkUpdate": [0.9, 1.1, 82.0], "loadPsyNeuLink": [40, 45]],
+        ]
+        let suite = "pnv-117-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(old, forKey: StepTimings.byContextKey)
+        let history = StepTimings(defaults: defaults).history()
+        XCTAssertEqual(history.byContext[.firstStart]?[.installPsyNeuLinkUpdate], [82.0])
+        XCTAssertEqual(history.byContext[.firstStart]?[.loadPsyNeuLink], [40, 45])
+        // Only checks: the step's list goes, the kind's other steps stay.
+        let onlyChecks = StepTimings.beforeTheFix(StepTimings.parse(
+            ["firstStart": ["installPsyNeuLinkUpdate": [0.9, 1.1]]]))
+        XCTAssertNil(onlyChecks[.firstStart])
+
+        // And the startup log's old first-start lines.
+        let checked = try XCTUnwrap(StartupTimesLog.record(
+            #"{"app":"0.6.21","context":"firstStart","date":"2026-12-11T17:12:02Z","outcome":"started","saidLongerThanUsual":false,"steps":{"installPackages":200,"installPsyNeuLinkUpdate":0.9,"loadPsyNeuLink":40,"startServer":3},"total":250}"#))
+        XCTAssertEqual(checked.context, .firstStart)
+        XCTAssertEqual(checked.steps["checkPsyNeuLinkUpdate"], 0.9)
+        XCTAssertNil(checked.steps["installPsyNeuLinkUpdate"])
+        let installed = try XCTUnwrap(StartupTimesLog.record(
+            #"{"app":"0.6.21","context":"firstStart","date":"2026-12-11T17:12:02Z","outcome":"started","saidLongerThanUsual":false,"steps":{"installPsyNeuLinkUpdate":82,"startServer":3},"total":90}"#))
+        XCTAssertEqual(installed.steps["installPsyNeuLinkUpdate"], 82)
+        XCTAssertNil(installed.steps["checkPsyNeuLinkUpdate"])
+    }
+
+    func testALongCheckIsNotLateBeforeItIsSorted() throws {
+        // The announcement never arrives. The check's usual top is about
+        // 11 s; it becomes an install at 15 s.
+        let history: StepHistory = [.checkPsyNeuLinkUpdate: [0.8, 0.9, 1.0]]
+        let progress = InstallProgress(steps: ProgressPlan.steps(for: .start), startedAt: t0, history: history)
+        progress.begin(.startServer, at: at(0))
+        progress.apply(line("PNV-START pnl-update begin"), at: at(1))
+        for t in stride(from: 1.0, through: 15.5, by: 0.5) {
+            XCTAssertFalse(progress.isPastUsual(.checkPsyNeuLinkUpdate, at: at(t)), "at \(t) s")
+        }
+        XCTAssertFalse(progress.saidLongerThanUsual)
+        XCTAssertEqual(progress.stepsPastUsual, [])
+        progress.takeALongCheckForAnInstall(at: at(16))
+        XCTAssertEqual(progress.currentStep, .installPsyNeuLinkUpdate)
+        let record = progress.startRecord(at: at(17), outcome: .started, appVersion: "x", psyNeuViewVersion: nil)
+        XCTAssertNil(record?.stepsPastUsual)
+    }
+
+    func testAnOrangeRowIsNamedAsTheStepItEndedAs() throws {
+        // Taken for an install at 15 s and late against 1 s installs; its
+        // end then says it only pulled checkouts.
+        let history = StepHistory(byContext: [.pnlUpdate: [.installPsyNeuLinkUpdate: [1, 1, 1]]])
+        let progress = InstallProgress(steps: ProgressPlan.steps(for: .start), startedAt: t0, history: history)
+        progress.begin(.startServer, at: at(0))
+        progress.apply(line("PNV-START pnl-update begin"), at: at(1))
+        progress.takeALongCheckForAnInstall(at: at(16))
+        XCTAssertTrue(progress.isPastUsual(.installPsyNeuLinkUpdate, at: at(16)))
+        progress.apply(line("PNV-START pnl-update end elapsed=20 detail=no%20update%20ready%3B%20pulled%202%20checkout(s)"),
+                       at: at(21))
+        let record = try XCTUnwrap(
+            progress.startRecord(at: at(22), outcome: .started, appVersion: "x", psyNeuViewVersion: nil))
+        XCTAssertTrue(record.saidLongerThanUsual)
+        XCTAssertEqual(record.stepsPastUsual, ["checkPsyNeuLinkUpdate"])
+        for name in record.stepsPastUsual ?? [] { XCTAssertNotNil(record.steps[name]) }
     }
 
     // MARK: Saying it was longer than usual (#117)

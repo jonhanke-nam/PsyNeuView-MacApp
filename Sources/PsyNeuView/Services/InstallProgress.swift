@@ -61,6 +61,10 @@ final class InstallProgress {
     @ObservationIgnored private(set) var psyNeuLinkInstallAnnounced = false
     /// Whether this start has been written to the startup log already.
     @ObservationIgnored var logged = false
+    /// Wakes when a check has run `PsyNeuLinkUpdateOutcome.installedAtLeast`
+    /// seconds, to take it for an install (#117). Kept off the view's
+    /// redraw, which must not change what it is drawing.
+    @ObservationIgnored private var longCheckTimer: Task<Void, Never>?
 
     init(
         steps: [ProgressStep],
@@ -139,14 +143,19 @@ final class InstallProgress {
 
     /// Finish a step. `seconds`, when given, is its time by the clock that
     /// ran it (the backend's own, for a server phase) rather than the time
-    /// between the two lines arriving here.
-    func finish(_ step: ProgressStep, at now: Date = Date(), seconds measured: Double? = nil) {
+    /// between the two lines arriving here. With `recorded` false the step
+    /// is shown done but its time is no one's usual, and it marks no new
+    /// files (a PsyNeuLink update that failed, #117).
+    func finish(
+        _ step: ProgressStep, at now: Date = Date(), seconds measured: Double? = nil, recorded: Bool = true
+    ) {
         guard let status = statuses[step] else { return }
         switch status {
         case .running(let since):
             let seconds = measured ?? now.timeIntervalSince(since)
             let kind = context(for: step)
             statuses[step] = .done(seconds: seconds)
+            guard recorded else { return }
             // An instant warm-up isn't a run of the warm-up (#117).
             if !(step == .warmModelRunner && seconds < Self.instantWarmUp) {
                 record(step, seconds, kind)
@@ -227,8 +236,14 @@ final class InstallProgress {
     ///
     /// The view colours the row orange whenever this is true, so it is
     /// noted for the startup log (#117).
+    ///
+    /// Never for the check: one that runs long is an install whose
+    /// announcement hasn't arrived, and becomes one at
+    /// `PsyNeuLinkUpdateOutcome.installedAtLeast`, judged then against
+    /// installs. Until then it isn't late, only not yet sorted.
     func isPastUsual(_ step: ProgressStep, at now: Date = Date()) -> Bool {
-        guard case .running(let since) = statuses[step] ?? .pending else { return false }
+        guard step != .checkPsyNeuLinkUpdate,
+              case .running(let since) = statuses[step] ?? .pending else { return false }
         let past = now.timeIntervalSince(since) > ProgressEstimate.expected(step, history: runs(step)).upperBound
         if past {
             saidLongerThanUsual = true
@@ -265,7 +280,6 @@ final class InstallProgress {
     }
 
     func estimate(at now: Date = Date()) -> ProgressEstimate.Estimate {
-        takeALongCheckForAnInstall(at: now)
         let runs = Dictionary(uniqueKeysWithValues: steps.map { ($0, self.runs($0)) })
         let estimate = ProgressEstimate.estimate(states(at: now), history: runs, knownSlow: knownSlowSteps)
         // The window shows its orange note whenever either is set (#117).
@@ -315,14 +329,18 @@ extension InstallProgress {
             insert(.checkPsyNeuLinkUpdate, after: .startServer)
             finish(.startServer, at: now)
             begin(.checkPsyNeuLinkUpdate, at: now)
-            if psyNeuLinkInstallAnnounced { becomeInstall() }
+            if psyNeuLinkInstallAnnounced { becomeInstall() } else { startLongCheckTimer(since: now) }
         case (.pnlUpdate, .end):
             if PsyNeuLinkUpdateOutcome.installed(endDetail: phase.detail, announced: psyNeuLinkInstallAnnounced) {
                 becomeInstall()
                 finish(.installPsyNeuLinkUpdate, at: now, seconds: phase.elapsed)
             } else {
+                // A failed update, announced or not, installed nothing: it
+                // is shown as the check it turned out to be, and its time
+                // goes into no one's usual (#117).
                 becomeCheck()
-                finish(.checkPsyNeuLinkUpdate, at: now, seconds: phase.elapsed)
+                finish(.checkPsyNeuLinkUpdate, at: now, seconds: phase.elapsed,
+                       recorded: !PsyNeuLinkUpdateOutcome.failed(endDetail: phase.detail))
             }
         case (.pnlUpdate, .skip):
             // Nothing to install: a check, timed like one, closed now
@@ -393,11 +411,25 @@ extension InstallProgress {
 
     /// A check that runs past `PsyNeuLinkUpdateOutcome.installedAtLeast`
     /// is an install whose announcement hasn't arrived. Its `end` line
-    /// still decides in the end.
-    private func takeALongCheckForAnInstall(at now: Date) {
+    /// still decides in the end. Called by `longCheckTimer`, not by the
+    /// view.
+    func takeALongCheckForAnInstall(at now: Date = Date()) {
         guard case .running(let since) = statuses[.checkPsyNeuLinkUpdate],
               now.timeIntervalSince(since) >= PsyNeuLinkUpdateOutcome.installedAtLeast else { return }
         becomeInstall()
+    }
+
+    /// Look again when the check that began at `since` has run long enough
+    /// to be an install. The wait is on the real clock, from now: `since`
+    /// is the moment the phase line arrived, a moment ago.
+    private func startLongCheckTimer(since: Date) {
+        longCheckTimer?.cancel()
+        let wait = PsyNeuLinkUpdateOutcome.installedAtLeast
+        longCheckTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.takeALongCheckForAnInstall(at: since.addingTimeInterval(wait))
+        }
     }
 
     /// Turn the check, wherever it stands, into the install step, in the
@@ -417,7 +449,14 @@ extension InstallProgress {
     }
 
     private func replace(_ old: ProgressStep, with new: ProgressStep, status: Tracked) {
+        // Sorted now, one way or the other: nothing left to wait for.
+        longCheckTimer?.cancel()
+        longCheckTimer = nil
         if let index = steps.firstIndex(of: old) { steps[index] = new }
+        // An orange row keeps its colour under the step's new name.
+        if let index = stepsPastUsual.firstIndex(of: old) {
+            if stepsPastUsual.contains(new) { stepsPastUsual.remove(at: index) } else { stepsPastUsual[index] = new }
+        }
         statuses[old] = nil
         statuses[new] = status
         if let notes = details.removeValue(forKey: old) { details[new, default: []] += notes }
@@ -453,10 +492,13 @@ extension InstallProgress {
             case .pending, .skipped, .failed: break
             }
         }
+        let pastUsual = stepsPastUsual.map(\.rawValue).filter { times[$0] != nil }
         return StartupRecord(
             date: startedAt, app: appVersion, psyNeuView: psyNeuViewVersion, context: currentContext,
             steps: times, total: elapsed(at: now), saidLongerThanUsual: saidLongerThanUsual, outcome: outcome,
-            stepsPastUsual: stepsPastUsual.isEmpty ? nil : stepsPastUsual.map(\.rawValue),
+            // Only steps the record holds: an orange row it can't name
+            // would point at nothing.
+            stepsPastUsual: pastUsual.isEmpty ? nil : pastUsual,
             version: StartupRecord.currentVersion)
     }
 }
