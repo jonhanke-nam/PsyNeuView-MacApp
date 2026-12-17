@@ -43,6 +43,14 @@ enum PsyNeuLinkInstall {
         /// its own dependencies, so the backend's own install afterwards
         /// finds `psyneulink` satisfied and never downloads the PyPI wheel.
         case first
+        /// Right after the backend's packages went in from the lock
+        /// (PsyNeuView#842): PsyNeuLink's dependencies are already there at
+        /// the lock's versions, so only PsyNeuLink itself goes in, with
+        /// `--no-deps`. Resolving its whole tree again took uv 5 to 56 s on
+        /// the network and changed nothing. `uv pip check` follows, and
+        /// anything a newer source needs beyond the lock is added by a
+        /// `.first` run after it (`Installer.installFromLock`).
+        case afterLock
         /// An environment that already holds a PsyNeuLink — a repair, a
         /// source change, an update: replace it with the chosen source and
         /// leave its dependency tree alone.
@@ -103,6 +111,8 @@ enum PsyNeuLinkInstall {
         switch (tool, position) {
         case (.uv, .first):
             arguments = ["pip", "install", "--link-mode=\(linkMode)"] + pnlPipArgs
+        case (.uv, .afterLock):
+            arguments = ["pip", "install", "--link-mode=\(linkMode)", "--no-deps"] + pnlPipArgs
         case (.uv, .override):
             arguments = ["pip", "install", "--link-mode=\(linkMode)",
                          "--upgrade", "--no-deps",
@@ -112,6 +122,8 @@ enum PsyNeuLinkInstall {
             arguments = ["pip", "install", "--link-mode=\(linkMode)", "--upgrade"] + pnlPipArgs
         case (.pip, .first):
             arguments = ["install"] + pnlPipArgs
+        case (.pip, .afterLock):
+            arguments = ["install", "--no-deps"] + pnlPipArgs
         case (.pip, .override):
             arguments = ["install", "--upgrade", "--force-reinstall", "--no-deps"] + pnlPipArgs
         case (.pip, .upgrade):
@@ -121,6 +133,8 @@ enum PsyNeuLinkInstall {
         let id: String
         switch position {
         case .first: what = "PsyNeuLink"; id = "psyneulink"
+        // The same step as `.first`, for the timeline and the estimates.
+        case .afterLock: what = "PsyNeuLink"; id = "psyneulink"
         case .override: what = "PsyNeuLink override"; id = "psyneulinkOverride"
         case .upgrade: what = "PsyNeuLink upgrade"; id = "psyneulinkUpgrade"
         }
@@ -147,6 +161,12 @@ enum PsyNeuLinkInstall {
     static func lockSyncArguments() -> [String] {
         ["sync", "--frozen", "--no-install-package", "psyneulink", "--inexact",
          "--link-mode=\(linkMode)", "--no-python-downloads"]
+    }
+
+    /// The check after an `.afterLock` install: every installed package's
+    /// requirements are met. Local and quick (0.04 s measured, #842).
+    static func checkArguments(python: String) -> [String] {
+        ["pip", "check", "--python", python]
     }
 
     /// The lock file that makes setup install from the lock, inside a tree's
