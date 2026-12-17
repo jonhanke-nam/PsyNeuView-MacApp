@@ -312,13 +312,11 @@ final class Installer {
             do {
                 let rewritten = try EnvironmentCarry.move(fromTree: previous, toTree: repoPath)
                 let seconds = Date().timeIntervalSince(started)
-                appendOutput(String(
-                    format: "Reusing the Python environment of %@: moved it from %@ to %@ in %.1f s, "
-                        + "and rewrote the folder name in %d file(s). Only the packages that changed "
-                        + "will be replaced; a new environment's native libraries would each be "
-                        + "checked by the Mac's security software on first load (PsyNeuView#842).\n",
-                    EnvironmentCarry.describe(tree: previous), EnvironmentCarry.venv(ofTree: previous).path,
-                    venv.path, seconds, rewritten))
+                appendOutput("Reusing the Python environment of \(EnvironmentCarry.describe(tree: previous)): "
+                    + "moved it from \(EnvironmentCarry.venv(ofTree: previous).path) to \(venv.path) in "
+                    + String(format: "%.1f s", seconds) + ", and rewrote the folder name in \(rewritten) file(s). "
+                    + "Only the packages that changed will be replaced; a new environment's native libraries "
+                    + "would each be checked by the Mac's security software on first load (PsyNeuView#842).\n")
                 onNotice?("Reusing the Python environment from \(EnvironmentCarry.describe(tree: previous)) "
                           + "and updating only the packages that changed.")
                 return previous

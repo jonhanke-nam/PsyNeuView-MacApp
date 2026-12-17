@@ -256,6 +256,17 @@ final class EnvironmentCarryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: EnvironmentCarry.venv(ofTree: new).path))
     }
 
+    /// Moving back to a previous version's folder that has since been
+    /// removed doesn't recreate it to hold an environment.
+    func testNeverRecreatesAFolderThatIsGone() throws {
+        let old = tree("1"), new = tree("2")
+        try makeEnvironment(in: new)
+        XCTAssertThrowsError(try EnvironmentCarry.move(fromTree: new, toTree: old))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: EnvironmentCarry.venv(ofTree: new).appendingPathComponent("pyvenv.cfg").path))
+    }
+
     /// A folder outside the app's own (a checkout the user chose) is never
     /// a source, even with an environment that would do.
     func testFactsOnlyOfferTheAppsOwnFolders() throws {

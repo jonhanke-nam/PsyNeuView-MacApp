@@ -143,6 +143,7 @@ enum EnvironmentCarry {
         case couldNotMark(URL)
         case couldNotClear(URL, String)
         case renameFailed(String)
+        case noFolder(URL)
 
         var errorDescription: String? {
             switch self {
@@ -150,6 +151,7 @@ enum EnvironmentCarry {
             case .couldNotMark(let url): return "couldn't write to \(url.path)"
             case .couldNotClear(let url, let why): return "couldn't remove the unfinished environment at \(url.path) (\(why))"
             case .renameFailed(let why): return "the move failed (\(why))"
+            case .noFolder(let url): return "\(url.path) isn't there"
             }
         }
     }
@@ -173,6 +175,13 @@ enum EnvironmentCarry {
         guard fm.fileExists(atPath: source.appendingPathComponent("pyvenv.cfg").path) else {
             throw CarryError.noEnvironment(source)
         }
+        // Only into a folder that is there: a previous version's folder that
+        // has since been removed is not brought back to hold an environment.
+        var isFolder: ObjCBool = false
+        guard fm.fileExists(atPath: target.deletingLastPathComponent().path, isDirectory: &isFolder),
+              isFolder.boolValue else {
+            throw CarryError.noFolder(target.deletingLastPathComponent())
+        }
         let fromBackend = fromTree.appendingPathComponent("backend").path
         guard BundledPsyNeuView.markSetup(.installing, venv: source),
               (try? (fromBackend + "\n").write(
@@ -186,7 +195,6 @@ enum EnvironmentCarry {
                 throw CarryError.couldNotClear(target, error.localizedDescription)
             }
         }
-        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard Darwin.rename(source.path, target.path) == 0 else {
             throw CarryError.renameFailed(String(cString: strerror(errno)))
         }
