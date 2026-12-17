@@ -421,7 +421,15 @@ environment back and re-syncs it to its own lock (measured in the same scratch
 setup: 0.7 s to move it back and re-sync, then a 2.6 s import). An app version before this change finds no
 environment and builds a new one, exactly as it does after any update
 today: about 20 s of install plus the agent's check of the new files on
-the first start.
+the first start. The owner accepted this (Dec 17, 2026).
+
+**A PsyNeuView MCP server that is already running** (one Claude started
+outside the app, from the old version's folder) loses its environment
+when the move happens: anything it imports after that fails. Restart it,
+by restarting the Claude session that uses it, after updating the app.
+The MCP launcher is rewritten on every start, so a server started after
+the update is fine. The owner chose to document this rather than detect
+the process (Dec 17, 2026).
 
 **Measured** in scratch copies of the owner's 0.6.29-rc3 environment, with
 the app's bundled Python 3.14.7 and uv 0.12.15, moving to a folder with
