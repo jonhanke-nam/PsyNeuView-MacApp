@@ -296,3 +296,33 @@ enum PsyNeuLinkInstall {
         env["GIT_CONFIG_COUNT"] = String(index + 1)
     }
 }
+
+/// A new environment's pip, put in by the bundled uv from the wheel the
+/// Python runtime carries for `ensurepip`, rather than by `ensurepip` itself
+/// (PsyNeuView#842): the same pip, offline either way, in 0.2 s instead of 1.8.
+enum PipWithoutEnsurepip {
+    /// `<prefix>/lib/python3.X/ensurepip/_bundled/pip-*.whl` for the
+    /// interpreter at `<prefix>/bin/python3`, or nil when there is none.
+    static func bundledPipWheel(interpreter: String) -> String? {
+        let prefix = URL(fileURLWithPath: interpreter).deletingLastPathComponent().deletingLastPathComponent()
+        let lib = prefix.appendingPathComponent("lib")
+        let fm = FileManager.default
+        guard let versions = try? fm.contentsOfDirectory(atPath: lib.path) else { return nil }
+        for version in versions.sorted() where version.hasPrefix("python3") {
+            let bundled = lib.appendingPathComponent("\(version)/ensurepip/_bundled")
+            let wheels = ((try? fm.contentsOfDirectory(atPath: bundled.path)) ?? [])
+                .filter { $0.hasPrefix("pip-") && $0.hasSuffix(".whl") }
+                .sorted()
+            if let wheel = wheels.last { return bundled.appendingPathComponent(wheel).path }
+        }
+        return nil
+    }
+
+    static func venvArguments(_ venv: String) -> [String] {
+        ["-m", "venv", "--without-pip", venv]
+    }
+
+    static func installArguments(python: String, wheel: String) -> [String] {
+        ["pip", "install", "--python", python, "--link-mode=\(PsyNeuLinkInstall.linkMode)", "--offline", wheel]
+    }
+}
