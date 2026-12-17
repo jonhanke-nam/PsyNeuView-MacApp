@@ -46,6 +46,28 @@ final class PsyNeuLinkInstallTests: XCTestCase {
         XCTAssertEqual(c.arguments, ["pip", "install", "--link-mode=clone", "-e", "/Users/someone/PsyNeuLink"])
     }
 
+    func testAfterTheLockPsyNeuLinkGoesInAloneWithoutResolvingItsTreeAgain() {
+        // #842: its dependencies are already in from the lock; resolving them
+        // again took uv 5 to 56 s on the network and changed nothing.
+        for args in [["psyneulink"], devel, local] {
+            let c = PsyNeuLinkInstall.command(tool: .uv, pnlPipArgs: args, position: .afterLock)
+            XCTAssertEqual(c.arguments, ["pip", "install", "--link-mode=clone", "--no-deps"] + args)
+            XCTAssertFalse(c.arguments.contains("--reinstall-package"), "nothing is there to replace yet")
+            // The same step for the timeline and the estimates as a first install.
+            XCTAssertEqual(c.timelineID, "psyneulink")
+            XCTAssertEqual(c.label, "PsyNeuLink (\(args.joined(separator: " "))) with uv")
+            XCTAssertEqual(
+                PsyNeuLinkInstall.command(tool: .pip, pnlPipArgs: args, position: .afterLock).arguments,
+                ["install", "--no-deps"] + args)
+        }
+    }
+
+    func testTheCheckAfterTheLockIsUvsLocalCheckOnTheNewEnvironment() {
+        XCTAssertEqual(
+            PsyNeuLinkInstall.checkArguments(python: "/t/backend/.venv/bin/python"),
+            ["pip", "check", "--python", "/t/backend/.venv/bin/python"])
+    }
+
     func testTheOverrideReplacesOnlyPsyNeuLinkAndAsksTheBranchForItsTip() {
         let c = PsyNeuLinkInstall.command(tool: .uv, pnlPipArgs: devel, position: .override)
         XCTAssertEqual(c.arguments, [
@@ -67,7 +89,7 @@ final class PsyNeuLinkInstallTests: XCTestCase {
         // A hard link would make site-packages and the cache one inode, and
         // fails across volumes; a clone is copy-on-write and falls back to a
         // copy on its own.
-        for position in [PsyNeuLinkInstall.Position.first, .override, .upgrade] {
+        for position in [PsyNeuLinkInstall.Position.first, .afterLock, .override, .upgrade] {
             for args in [["psyneulink"], devel, local] {
                 let c = PsyNeuLinkInstall.command(tool: .uv, pnlPipArgs: args, position: position)
                 XCTAssertTrue(c.arguments.contains("--link-mode=clone"), "\(position) \(args)")
