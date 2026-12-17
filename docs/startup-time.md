@@ -333,6 +333,39 @@ Each with the saving on the cold run above and what it costs.
 would take another 10–15 s off (the fetch and the build), leaving the
 security agent's share, which only a Mac without one avoids.
 
+## December 2026: the security agent's share grew (PsyNeuView#842)
+
+On the owner's Mac the first `import psyneulink` in a new environment took
+25.7 s on 2026-12-11 and 69 to 78 s on every first start from 12-15 on,
+with the same packages. Reproduced in a scratch copy of the environment:
+66.8 s for the first import (up to 145 s while the Mac was busy) against
+2.7 s for the second, with 4 s of CPU in the process. 128 native extension
+modules took 60 s of it; Python modules 6 s. Reading the files first didn't
+help, and neither did loading them in eight processes at once: the agent
+checks one file at a time. Bytecode is not the cost (compiling all of
+PsyNeuLink adds 1.4 s). So the share in "What the big steps are tied to"
+above has roughly tripled on this Mac, and the cause is outside the app.
+
+A hard link to a library the agent had just checked loaded fast (7 to 9 s
+for the whole import), but not reliably: when the earlier copy had been
+checked more than a few minutes before, the link was as slow as a new file.
+An app update builds its environment long after the old one was checked,
+so linking is not shipped. What would avoid the cost: carry the
+environment's files forward across app updates instead of writing them
+anew (an owner decision: it changes how a fallback to the previous version
+works), or exclude the app's environments from the agent's on-load check
+(a decision for the Mac's administrators).
+
+Measured and changed in #842, besides:
+
+| Step | Before | After | Change |
+|---|---:|---:|---|
+| Create the environment | 1.7–2.4 s | about 0.3 s | pip put in by the bundled uv from the runtime's own wheel, not `ensurepip` (1.8 s → 0.2 s) |
+| Install packages: PsyNeuLink | 5.8–6.9 s (56.5 s on a slow network) | about 1.5 s | `--no-deps` after the lock, then `uv pip check` (6.7 s → 1.4 s); the full install still runs if the check fails |
+
+`scripts/profile_startup.py` in PsyNeuView makes the step-by-step table
+from this app's logs and checks it against a budget.
+
 ## Keeping it this way
 
 - `measure-boot.sh` writes the breakdown and compares it with the baseline
