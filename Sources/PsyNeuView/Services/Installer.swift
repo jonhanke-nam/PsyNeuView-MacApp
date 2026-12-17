@@ -531,14 +531,34 @@ final class Installer {
             appendOutput("uv sync exited with code \(syncExit).\n")
             return false
         }
-        // PsyNeuLink isn't installed yet, so this is its first install: its
-        // dependencies are already there at the lock's versions, and anything
-        // a newer source needs beyond them is added.
+        // PsyNeuLink isn't installed yet, but its dependencies are, at the
+        // lock's versions: PsyNeuLink alone goes in, without resolving its
+        // tree again (#842), then a local check that every requirement is
+        // met. Anything a newer source needs beyond the lock makes the check
+        // fail, and the full install adds it, as before.
         let outcome = await installPsyNeuLink(
-            pnlPipArgs: pnlPipArgs, position: .first,
+            pnlPipArgs: pnlPipArgs, position: .afterLock,
             uvPath: uvPath, venvPip: venvPip, backendDir: backendDir, environment: env)
         if case .failed(let reason) = outcome {
             appendOutput("Installing PsyNeuLink from the chosen source failed (\(reason)).\n")
+            return false
+        }
+        let python = venvDir.appendingPathComponent("bin/python").path
+        let check = try? await Shell.run(
+            uvPath, arguments: PsyNeuLinkInstall.checkArguments(python: python),
+            currentDirectory: backendDir, environment: env)
+        if check?.exitCode == 0 {
+            appendOutput("  ✓ PsyNeuLink's requirements are met by the lock's packages\n")
+            return true
+        }
+        let said = (check?.stdout ?? "") + (check?.stderr ?? "")
+        appendOutput("PsyNeuLink needs packages beyond the lock's — installing them:\n"
+                     + said.trimmingCharacters(in: .whitespacesAndNewlines) + "\n")
+        let full = await installPsyNeuLink(
+            pnlPipArgs: pnlPipArgs, position: .first,
+            uvPath: uvPath, venvPip: venvPip, backendDir: backendDir, environment: env)
+        if case .failed(let reason) = full {
+            appendOutput("Installing PsyNeuLink's dependencies failed (\(reason)).\n")
             return false
         }
         return true
