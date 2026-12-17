@@ -3074,13 +3074,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             installer.onDetail = { [weak self] step, detail in
                 self?.startupProgress?.note(detail, under: ProgressStep(step))
             }
+            let updatingTo = BundledPsyNeuView.installedVersion(at: tree).map { "Updating PsyNeuView to \($0). " } ?? ""
+            installer.onNotice = { [weak self] notice in
+                self?.showStartingWindow(status: updatingTo + notice)
+            }
             // Install the PsyNeuLink that is actually in use in the environment
             // being left, not the app's record of what it was set up with: a
             // switch made in the page's Settings never reached that record, and
-            // building from it moved people off their own checkout (#9).
-            let pipArgs = pnlPipArgsKeepingLiveSource(leaving: preferences.repoPath)
+            // building from it moved people off their own checkout (#9). Read
+            // before the environment moves (#842); after an interrupted move,
+            // from the moved environment itself.
+            let leaving = preferences.repoPath
+            let moved = EnvironmentCarry.carriedFrom(venv: EnvironmentCarry.venv(ofTree: tree)) != nil
+            let pipArgs = pnlPipArgsKeepingLiveSource(leaving: moved ? tree : leaving)
+            // The environment being left is moved here and brought up to
+            // date, rather than a new one built, when it can be (#842).
             let built = await installer.repairEnvironment(
-                repoPath: tree, pnlPipArgs: pipArgs)
+                repoPath: tree, pnlPipArgs: pipArgs, carryFrom: leaving)
             guard built, BundledPsyNeuView.hasUsableEnvironment(at: tree) else {
                 return .failure(PrepareFailure(message: installer.failedForWantOfNetwork
                     ? "it couldn't reach the internet to download Python packages"
