@@ -346,6 +346,9 @@ final class Installer {
     private func buildAfterFailedCarry(repoPath: URL, pnlPipArgs: [String], origin: URL) async -> Bool {
         do {
             try EnvironmentCarry.move(fromTree: repoPath, toTree: origin)
+            // Back home it is an unfinished environment like any other (#51),
+            // not one in transit: its own repair must not move it again.
+            EnvironmentCarry.finish(venv: EnvironmentCarry.venv(ofTree: origin))
             appendOutput("Updating the reused Python environment didn't work; moved it back to "
                          + "\(EnvironmentCarry.describe(tree: origin)).\n")
         } catch {
