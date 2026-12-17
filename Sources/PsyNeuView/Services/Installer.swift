@@ -271,6 +271,9 @@ final class Installer {
     private func prepareFastStart(repoPath: URL, pnlPipArgs: [String]) async {
         stepStatuses[.prepareFastStart] = .running
         appendOutput("Preparing Python for a fast first start...\n")
+        if packagesWritten {
+            await reuseFromEarlierEnvironment(repoPath: repoPath)
+        }
         let plan = await FastStartPrep.run(
             repoPath: repoPath,
             pnlPipArgs: pnlPipArgs,
@@ -279,6 +282,32 @@ final class Installer {
             detail: { [weak self] detail in self?.onDetail?(.prepareFastStart, detail) })
         stepStatuses[.prepareFastStart] = plan.skipsEverything
             ? .skipped(FastStartPrep.Plan.skipReason) : .completed
+    }
+
+    /// Share native libraries and bytecode with an earlier environment of
+    /// this app, for every package that hasn't changed (#842,
+    /// `EnvironmentReuse`). Before the bytecode compile, so that compiles
+    /// only what changed. Off the main thread: it reads a few hundred files.
+    private func reuseFromEarlierEnvironment(repoPath: URL) async {
+        let venv = repoPath.appendingPathComponent("backend/.venv")
+        guard let site = FastStartPrep.sitePackages(inVenv: venv) else { return }
+        let pythonFolder = site.deletingLastPathComponent().lastPathComponent
+        let support = BundledPsyNeuView.supportDirectory()
+        let started = Date()
+        let outcome = await Task.detached(priority: .userInitiated) { () -> EnvironmentReuse.Outcome in
+            let donors = EnvironmentReuse.donorSitePackages(
+                supportDirectory: support, excluding: repoPath, pythonFolder: pythonFolder)
+            return EnvironmentReuse.run(sitePackages: site, donors: donors)
+        }.value
+        let seconds = Date().timeIntervalSince(started)
+        guard outcome.packagesMatched > 0 else {
+            appendOutput("  No earlier environment to reuse files from.\n")
+            return
+        }
+        onDetail?(.prepareFastStart, InstallProgress.Detail(
+            id: "reuseEarlierEnvironment", title: "Reusing files from the earlier environment",
+            seconds: seconds, bytes: nil))
+        appendOutput(String(format: "  ✓ Reused %@ in %.1f s\n", outcome.summary, seconds))
     }
 
     /// Whether any installer run of this install wrote or removed packages
