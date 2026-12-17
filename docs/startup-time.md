@@ -369,6 +369,86 @@ Measured and changed in #842, besides:
 `scripts/profile_startup.py` in PsyNeuView makes the step-by-step table
 from this app's logs and checks it against a budget.
 
+### Carrying the environment forward (owner's decision, #842)
+
+The owner chose the first option: an app update now moves the previous
+version's environment into the new version's folder and syncs it to the
+new lock, instead of building a new one (`EnvironmentCarry`). Only the
+packages whose versions changed are written anew; every other native
+library is the same file the agent has already checked.
+
+**How.** `prepareIncludedPsyNeuView` hands the folder being left to
+`Installer.repairEnvironment`. If it is a folder the app unpacked (never a
+checkout) and its environment was built from the Python this app uses, the
+environment is marked unfinished (#51), given a journal naming where it
+came from, and renamed into place: one `rename`, never a copy, so the
+files keep their identity. The paths baked into it are then rewritten.
+Checked on a real environment (0.6.29-rc3), these are all of them: the
+first lines of the 75 console scripts in `bin/` (a `/bin/sh` re-exec,
+because the path contains a space), the `activate` scripts, `pyvenv.cfg`'s
+`command` line, and the backend's own editable install (its finder
+module's `MAPPING` and its `direct_url.json`). `bin/python` links to the
+app's Python, no native library records the path, and an editable
+PsyNeuLink points at its checkout, which doesn't move. Then the usual
+install runs: the lock sync replaces what changed (the backend itself,
+on a typical update), PsyNeuLink is installed from the source in use
+(read before the move, as before), `uv pip check`, and the bytecode
+compile, which only has the changed files to do.
+
+**What the user sees.** "Create the Python environment" reads "skipped —
+reused from PsyNeuView 0.6.29-rc3", and the line above the checklist says
+"Updating PsyNeuView to 0.6.30. Reusing the Python environment from
+PsyNeuView 0.6.29-rc3 and updating only the packages that changed." The
+launch log says what moved where and how many files were rewritten.
+
+**When a new one is still built, as before:** the previous folder is a
+checkout or outside the app's folder, it has no environment, the app's
+Python changed (the log says which), or the rename fails (another disk).
+
+**If something goes wrong.**
+- *A quit or crash mid-way.* The environment is never marked finished
+  until the sync succeeds, so it is never started half-updated. The next
+  launch finds the journal, rewrites the paths again (it is idempotent)
+  and finishes the sync.
+- *The sync fails.* The environment goes back to the folder it came from,
+  still unfinished, and a new one is built for the new version. Without
+  the internet nothing new can be built: the previous version starts, and
+  its own start re-syncs the environment from uv's cache.
+
+**Going back to the previous app version.** Its folder is kept (#239) but
+has no environment now. An app version with this change carries the
+environment back and re-syncs it to its own lock (measured in the same scratch
+setup: 0.7 s to move it back and re-sync, then a 2.6 s import). An app version before this change finds no
+environment and builds a new one, exactly as it does after any update
+today: about 20 s of install plus the agent's check of the new files on
+the first start. The owner accepted this (Dec 17, 2026).
+
+**A PsyNeuView MCP server that is already running** (one Claude started
+outside the app, from the old version's folder) loses its environment
+when the move happens: anything it imports after that fails. Restart it,
+by restarting the Claude session that uses it, after updating the app.
+The MCP launcher is rewritten on every start, so a server started after
+the update is fine. The owner chose to document this rather than detect
+the process (Dec 17, 2026).
+
+**Measured** in scratch copies of the owner's 0.6.29-rc3 environment, with
+the app's bundled Python 3.14.7 and uv 0.12.15, moving to a folder with
+PsyNeuView `devel`'s backend (same lock, so on a typical update only the
+backend itself changes):
+
+| | New environment (before) | Carried forward (after) |
+|---|---:|---:|
+| Create the environment | 0.3–2.4 s | 0.1 s (the move and 79 rewritten files) |
+| Install packages | 7.5–12 s | 1.0 s sync + 0.1 s check (+ PsyNeuLink from its source, unchanged) |
+| Bytecode | 6–10 s | 2.3 s (only what changed) |
+| First `import psyneulink` | 42.4 s and 62.9 s (69–78 s in the owner's logs) | 3.8 s |
+
+An environment untouched for 29 hours, renamed to a new folder, imported
+PsyNeuLink in 4.7 s; one untouched for 32 hours, imported where it was,
+4.5 s. The rename costs nothing in the agent's standing. Each package an
+update does change is new files and pays the check once (torch alone is
+about 8 s), so an update that changes torch or scipy is slower than this.
+
 ## Keeping it this way
 
 - `measure-boot.sh` writes the breakdown and compares it with the baseline

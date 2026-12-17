@@ -241,7 +241,13 @@ final class Installer {
     /// environment missing should be something it fixes rather than something it
     /// reports and stops on. Runs the same steps setup runs, against the same
     /// tree. (#106)
-    func repairEnvironment(repoPath: URL, pnlPipArgs: [String] = ["psyneulink"]) async -> Bool {
+    ///
+    /// `carryFrom`: the folder being left, after an app update (PsyNeuView#842).
+    /// Its environment is moved here and synced to this folder's lock rather
+    /// than a new one built, when `EnvironmentCarry.decide` says it can be.
+    func repairEnvironment(
+        repoPath: URL, pnlPipArgs: [String] = ["psyneulink"], carryFrom: URL? = nil
+    ) async -> Bool {
         depInstaller.onOutput = { [weak self] text in self?.appendOutput(text) }
 
         stepStatuses[.python] = .running
@@ -251,18 +257,112 @@ final class Installer {
         }
         stepStatuses[.python] = .completed
 
+        let carriedFrom = carryEnvironment(from: carryFrom, to: repoPath)
+
         stepStatuses[.createVenv] = .running
         guard await createVenv(repoPath: repoPath) else { return false }
-        stepStatuses[.createVenv] = .completed
+        stepStatuses[.createVenv] = carriedFrom.map {
+            .skipped("reused from \(EnvironmentCarry.describe(tree: $0))")
+        } ?? .completed
 
         stepStatuses[.installPythonDeps] = .running
-        guard await installPythonDeps(repoPath: repoPath, pnlPipArgs: pnlPipArgs) else { return false }
+        var installed = await installPythonDeps(repoPath: repoPath, pnlPipArgs: pnlPipArgs)
+        if !installed, let carriedFrom {
+            installed = await buildAfterFailedCarry(
+                repoPath: repoPath, pnlPipArgs: pnlPipArgs, origin: carriedFrom)
+        }
+        guard installed else { return false }
         stepStatuses[.installPythonDeps] = .completed
+        EnvironmentCarry.finish(venv: EnvironmentCarry.venv(ofTree: repoPath))
 
         await prepareFastStart(repoPath: repoPath, pnlPipArgs: pnlPipArgs)
 
         appendOutput("\n✓ Environment repaired.\n")
         return true
+    }
+
+    /// A plain sentence for the starting window's status line, when what the
+    /// install is doing changes in a way the user should know (#842): an
+    /// environment reused, or a reuse that didn't work.
+    var onNotice: ((String) -> Void)?
+
+    /// Move the environment of the folder being left into `repoPath`, or
+    /// finish a move an earlier start began (PsyNeuView#842). Returns the
+    /// folder the environment came from, or nil when a new one is to be
+    /// built. Says what it did, and why not when it didn't.
+    private func carryEnvironment(from previous: URL?, to repoPath: URL) -> URL? {
+        let facts = EnvironmentCarry.facts(
+            previousTree: previous, newTree: repoPath,
+            currentInterpreterBin: depInstaller.resolvedPythonPath.map(VenvHealth.binDirectory(ofInterpreter:)))
+        let venv = EnvironmentCarry.venv(ofTree: repoPath)
+        let backend = repoPath.appendingPathComponent("backend").path
+        switch EnvironmentCarry.decide(facts) {
+        case .resume(let fromBackend):
+            let origin = URL(fileURLWithPath: fromBackend).deletingLastPathComponent()
+            let rewritten = EnvironmentCarry.rewritePaths(venv: venv, fromBackend: fromBackend, toBackend: backend)
+            guard fromBackend != backend else { return nil }
+            appendOutput("Finishing the move of the Python environment from "
+                         + "\(EnvironmentCarry.describe(tree: origin)) that an earlier start began "
+                         + "(\(rewritten) file(s) still named the old folder).\n")
+            onNotice?("Finishing the update of the Python environment that was interrupted last time.")
+            return origin
+        case .carry:
+            guard let previous else { return nil }
+            let started = Date()
+            do {
+                let rewritten = try EnvironmentCarry.move(fromTree: previous, toTree: repoPath)
+                let seconds = Date().timeIntervalSince(started)
+                appendOutput("Reusing the Python environment of \(EnvironmentCarry.describe(tree: previous)): "
+                    + "moved it from \(EnvironmentCarry.venv(ofTree: previous).path) to \(venv.path) in "
+                    + String(format: "%.1f s", seconds) + ", and rewrote the folder name in \(rewritten) file(s). "
+                    + "Only the packages that changed will be replaced; a new environment's native libraries "
+                    + "would each be checked by the Mac's security software on first load (PsyNeuView#842).\n")
+                onNotice?("Reusing the Python environment from \(EnvironmentCarry.describe(tree: previous)) "
+                          + "and updating only the packages that changed.")
+                return previous
+            } catch {
+                appendOutput("Couldn't reuse the Python environment of "
+                             + "\(EnvironmentCarry.describe(tree: previous)) "
+                             + "(\(error.localizedDescription)). Building a new one.\n")
+                return nil
+            }
+        case .fresh(let reason):
+            if let reason, let previous {
+                appendOutput("Not reusing the Python environment of \(EnvironmentCarry.describe(tree: previous)): "
+                             + "\(reason). Building a new one.\n")
+            }
+            return nil
+        }
+    }
+
+    /// The reused environment couldn't be brought up to date (#842). Move it
+    /// back where it came from, still marked unfinished, so that folder
+    /// re-syncs it before using it and keeps its checked files; then build a
+    /// new one here, as an install without reuse would. Without the internet
+    /// there is nothing to build a new one with: the caller starts the
+    /// previous version, which finishes its environment from the cache.
+    private func buildAfterFailedCarry(repoPath: URL, pnlPipArgs: [String], origin: URL) async -> Bool {
+        do {
+            try EnvironmentCarry.move(fromTree: repoPath, toTree: origin)
+            // Back home it is an unfinished environment like any other (#51),
+            // not one in transit: its own repair must not move it again.
+            EnvironmentCarry.finish(venv: EnvironmentCarry.venv(ofTree: origin))
+            appendOutput("Updating the reused Python environment didn't work; moved it back to "
+                         + "\(EnvironmentCarry.describe(tree: origin)).\n")
+        } catch {
+            appendOutput("Updating the reused Python environment didn't work, and it couldn't be moved back "
+                         + "(\(error.localizedDescription)); removing it.\n")
+            try? FileManager.default.removeItem(at: EnvironmentCarry.venv(ofTree: repoPath))
+        }
+        if failedForWantOfNetwork { return false }
+        appendOutput("Building a new Python environment instead.\n")
+        onNotice?("Reusing the Python environment didn't work, so a new one is being built. "
+                  + "This takes a few minutes, once.")
+        stepStatuses[.createVenv] = .running
+        guard await createVenv(repoPath: repoPath) else { return false }
+        stepStatuses[.createVenv] = .completed
+        stepStatuses[.installPythonDeps] = .running
+        return await installPythonDeps(repoPath: repoPath, pnlPipArgs: pnlPipArgs)
     }
 
     /// Compile bytecode and build matplotlib's font cache, as a step of its
