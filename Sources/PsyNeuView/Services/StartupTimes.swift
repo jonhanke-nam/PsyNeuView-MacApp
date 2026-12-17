@@ -18,9 +18,13 @@ struct StartupRecord: Codable, Equatable, Sendable {
     var steps: [String: Double]
     /// The whole start, in seconds.
     var total: Double
-    /// Whether the starting window said "Taking longer than usual".
+    /// Whether the starting window said the start was taking longer than
+    /// usual in any way: its note, or a step's row in orange (#117).
     var saidLongerThanUsual: Bool
     var outcome: Outcome
+    /// The steps whose rows turned orange, past their usual time; absent
+    /// when none did.
+    var stepsPastUsual: [String]? = nil
     /// Absent on lines written before #117's kinds of start were fixed,
     /// which `fixingKindBeforeTheFix` corrects when they are read.
     var version: Int? = nil
@@ -177,7 +181,11 @@ enum StartupTimesLog {
         var line = "\(when(r.date, timeZone: timeZone)) · \(r.context.title) · \(seconds(r.total)) · "
             + "\(r.outcome.rawValue) · app \(r.app)"
         if let v = r.psyNeuView { line += ", PsyNeuView \(v)" }
-        if r.saidLongerThanUsual { line += " · said \"Taking longer than usual\"" }
+        if r.saidLongerThanUsual {
+            line += " · said it was taking longer than usual"
+            let steps = (r.stepsPastUsual ?? []).compactMap { ProgressStep(rawValue: $0)?.title }
+            if !steps.isEmpty { line += " (\(steps.joined(separator: ", ")))" }
+        }
         return line
     }
 

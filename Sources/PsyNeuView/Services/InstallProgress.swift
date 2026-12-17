@@ -51,8 +51,12 @@ final class InstallProgress {
     /// The kind of start each step began in: its time is recorded there, and
     /// compared with that kind's history while it runs.
     @ObservationIgnored private var beganIn: [ProgressStep: StartContext] = [:]
-    /// Whether "Taking longer than usual" was shown, for the startup log.
+    /// Whether the window said this start was taking longer than usual, in
+    /// any of its ways, for the startup log (#117): the "Taking longer than
+    /// usual" note, the stalled note, or a step's row turned orange.
     @ObservationIgnored private(set) var saidLongerThanUsual = false
+    /// The steps whose rows turned orange, past their usual time, in order.
+    @ObservationIgnored private(set) var stepsPastUsual: [ProgressStep] = []
     /// The backend said it is installing a PsyNeuLink update (#117).
     @ObservationIgnored private(set) var psyNeuLinkInstallAnnounced = false
     /// Whether this start has been written to the startup log already.
@@ -220,9 +224,17 @@ final class InstallProgress {
 
     /// Whether a step in progress has run past the top of its own range:
     /// its row says so, the start as a whole may still be on time (#117).
+    ///
+    /// The view colours the row orange whenever this is true, so it is
+    /// noted for the startup log (#117).
     func isPastUsual(_ step: ProgressStep, at now: Date = Date()) -> Bool {
         guard case .running(let since) = statuses[step] ?? .pending else { return false }
-        return now.timeIntervalSince(since) > ProgressEstimate.expected(step, history: runs(step)).upperBound
+        let past = now.timeIntervalSince(since) > ProgressEstimate.expected(step, history: runs(step)).upperBound
+        if past {
+            saidLongerThanUsual = true
+            if !stepsPastUsual.contains(step) { stepsPastUsual.append(step) }
+        }
+        return past
     }
 
     /// Follow the installer's own step list (`Installer.onStepChange`).
@@ -256,8 +268,8 @@ final class InstallProgress {
         takeALongCheckForAnInstall(at: now)
         let runs = Dictionary(uniqueKeysWithValues: steps.map { ($0, self.runs($0)) })
         let estimate = ProgressEstimate.estimate(states(at: now), history: runs, knownSlow: knownSlowSteps)
-        // The window says "Taking longer than usual" whenever this is set.
-        if estimate.overrunning { saidLongerThanUsual = true }
+        // The window shows its orange note whenever either is set (#117).
+        if estimate.overrunning || estimate.stalled { saidLongerThanUsual = true }
         return estimate
     }
 
@@ -444,6 +456,7 @@ extension InstallProgress {
         return StartupRecord(
             date: startedAt, app: appVersion, psyNeuView: psyNeuViewVersion, context: currentContext,
             steps: times, total: elapsed(at: now), saidLongerThanUsual: saidLongerThanUsual, outcome: outcome,
+            stepsPastUsual: stepsPastUsual.isEmpty ? nil : stepsPastUsual.map(\.rawValue),
             version: StartupRecord.currentVersion)
     }
 }
