@@ -322,6 +322,8 @@ enum PipWithoutEnsurepip {
         ["-m", "venv", "--without-pip", venv]
     }
 
+    /// Arguments for uv, not pip: run as `uv pip install …`, which installs pip
+    /// itself into the environment from the Python's own wheel.
     static func installArguments(python: String, wheel: String) -> [String] {
         ["pip", "install", "--python", python, "--link-mode=\(PsyNeuLinkInstall.linkMode)", "--offline", wheel]
     }
