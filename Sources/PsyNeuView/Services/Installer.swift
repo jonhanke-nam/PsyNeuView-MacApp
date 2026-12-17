@@ -351,6 +351,28 @@ final class Installer {
         appendOutput("Using interpreter: \(pythonPath)\n")
 
         appendOutput("Creating virtual environment...\n")
+        // pip from the runtime's own wheel by the bundled uv (#842): `venv`'s
+        // ensurepip took 1.8 s of this step's 1.7 to 2.4 s, uv 0.2 s, offline.
+        // The same pip either way; anything amiss and `venv` does it, as before.
+        if let uv = Shell.bundledUvPath(), let wheel = PipWithoutEnsurepip.bundledPipWheel(interpreter: pythonPath) {
+            let bare = try? await Shell.run(
+                pythonPath, arguments: PipWithoutEnsurepip.venvArguments(venvDir.path), currentDirectory: backendDir)
+            if bare?.exitCode == 0 {
+                let env = PsyNeuLinkInstall.environment(
+                    base: Shell.userEnvironment(), supportDirectory: BundledPsyNeuView.supportDirectory())
+                let pip = try? await Shell.run(
+                    uv, arguments: PipWithoutEnsurepip.installArguments(
+                        python: venvDir.appendingPathComponent("bin/python").path, wheel: wheel),
+                    currentDirectory: backendDir, environment: env)
+                if pip?.exitCode == 0,
+                   FileManager.default.isExecutableFile(atPath: venvDir.appendingPathComponent("bin/pip").path) {
+                    appendOutput("  ✓ Virtual environment created\n")
+                    return true
+                }
+            }
+            appendOutput("  Setting up pip with uv didn't work — creating the environment with venv's own.\n")
+            try? FileManager.default.removeItem(at: venvDir)
+        }
         let result = try? await Shell.run(pythonPath, arguments: ["-m", "venv", venvDir.path], currentDirectory: backendDir)
         if let result, result.exitCode == 0 {
             appendOutput("  ✓ Virtual environment created\n")
@@ -531,14 +553,34 @@ final class Installer {
             appendOutput("uv sync exited with code \(syncExit).\n")
             return false
         }
-        // PsyNeuLink isn't installed yet, so this is its first install: its
-        // dependencies are already there at the lock's versions, and anything
-        // a newer source needs beyond them is added.
+        // PsyNeuLink isn't installed yet, but its dependencies are, at the
+        // lock's versions: PsyNeuLink alone goes in, without resolving its
+        // tree again (#842), then a local check that every requirement is
+        // met. Anything a newer source needs beyond the lock makes the check
+        // fail, and the full install adds it, as before.
         let outcome = await installPsyNeuLink(
-            pnlPipArgs: pnlPipArgs, position: .first,
+            pnlPipArgs: pnlPipArgs, position: .afterLock,
             uvPath: uvPath, venvPip: venvPip, backendDir: backendDir, environment: env)
         if case .failed(let reason) = outcome {
             appendOutput("Installing PsyNeuLink from the chosen source failed (\(reason)).\n")
+            return false
+        }
+        let python = venvDir.appendingPathComponent("bin/python").path
+        let check = try? await Shell.run(
+            uvPath, arguments: PsyNeuLinkInstall.checkArguments(python: python),
+            currentDirectory: backendDir, environment: env)
+        if check?.exitCode == 0 {
+            appendOutput("  ✓ PsyNeuLink's requirements are met by the lock's packages\n")
+            return true
+        }
+        let said = (check?.stdout ?? "") + (check?.stderr ?? "")
+        appendOutput("PsyNeuLink needs packages beyond the lock's — installing them:\n"
+                     + said.trimmingCharacters(in: .whitespacesAndNewlines) + "\n")
+        let full = await installPsyNeuLink(
+            pnlPipArgs: pnlPipArgs, position: .first,
+            uvPath: uvPath, venvPip: venvPip, backendDir: backendDir, environment: env)
+        if case .failed(let reason) = full {
+            appendOutput("Installing PsyNeuLink's dependencies failed (\(reason)).\n")
             return false
         }
         return true
