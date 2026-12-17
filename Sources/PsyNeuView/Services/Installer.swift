@@ -380,6 +380,28 @@ final class Installer {
         appendOutput("Using interpreter: \(pythonPath)\n")
 
         appendOutput("Creating virtual environment...\n")
+        // pip from the runtime's own wheel by the bundled uv (#842): `venv`'s
+        // ensurepip took 1.8 s of this step's 1.7 to 2.4 s, uv 0.2 s, offline.
+        // The same pip either way; anything amiss and `venv` does it, as before.
+        if let uv = Shell.bundledUvPath(), let wheel = PipWithoutEnsurepip.bundledPipWheel(interpreter: pythonPath) {
+            let bare = try? await Shell.run(
+                pythonPath, arguments: PipWithoutEnsurepip.venvArguments(venvDir.path), currentDirectory: backendDir)
+            if bare?.exitCode == 0 {
+                let env = PsyNeuLinkInstall.environment(
+                    base: Shell.userEnvironment(), supportDirectory: BundledPsyNeuView.supportDirectory())
+                let pip = try? await Shell.run(
+                    uv, arguments: PipWithoutEnsurepip.installArguments(
+                        python: venvDir.appendingPathComponent("bin/python").path, wheel: wheel),
+                    currentDirectory: backendDir, environment: env)
+                if pip?.exitCode == 0,
+                   FileManager.default.isExecutableFile(atPath: venvDir.appendingPathComponent("bin/pip").path) {
+                    appendOutput("  ✓ Virtual environment created\n")
+                    return true
+                }
+            }
+            appendOutput("  Setting up pip with uv didn't work — creating the environment with venv's own.\n")
+            try? FileManager.default.removeItem(at: venvDir)
+        }
         let result = try? await Shell.run(pythonPath, arguments: ["-m", "venv", venvDir.path], currentDirectory: backendDir)
         if let result, result.exitCode == 0 {
             appendOutput("  ✓ Virtual environment created\n")
