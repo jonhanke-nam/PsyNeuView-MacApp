@@ -15,8 +15,15 @@ source scripts/psyneuview-pin.conf
 ARCHIVE="Resources/psyneuview-${PSYNEUVIEW_VERSION}.tar.gz"
 
 if [ -f "${ARCHIVE}" ]; then
-    echo "  ✓ PsyNeuView ${PSYNEUVIEW_VERSION} already staged"
-    exit 0
+    # One staged before jonhanke-nam/PsyNeuView#854 records no commit, and a
+    # local release would ship it as is: stage it afresh.
+    if tar -xzOf "${ARCHIVE}" "psyneuview-${PSYNEUVIEW_VERSION}/BUNDLED_VERSION" 2>/dev/null \
+        | grep -Eq '^commit=[0-9a-f]{7,40}$'; then
+        echo "  ✓ PsyNeuView ${PSYNEUVIEW_VERSION} already staged"
+        exit 0
+    fi
+    echo "  ${ARCHIVE} records no commit; staging it again"
+    rm -f "${ARCHIVE}"
 fi
 
 command -v node >/dev/null || { echo "Error: node is required to build the frontend" >&2; exit 1; }
