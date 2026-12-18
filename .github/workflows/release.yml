@@ -260,6 +260,14 @@ jobs:
       - name: Verify the bundled install actually runs
         run: ./scripts/retry-on-network.sh -- ./scripts/verify-bundled-install.sh
 
+      # About names the commit the bundled PsyNeuView was built from
+      # (jonhanke-nam/PsyNeuView#854); a release that lost it would say
+      # "Server commit: unknown" again.
+      - name: Bundled PsyNeuView records its commit
+        env:
+          GH_TOKEN: ${{ secrets.PSYNEUVIEW_REPO_TOKEN || github.token }}
+        run: ./scripts/check-bundle-commit.sh
+
       - name: Build, sign, and create DMG
         if: github.event_name == 'push'
         run: |
