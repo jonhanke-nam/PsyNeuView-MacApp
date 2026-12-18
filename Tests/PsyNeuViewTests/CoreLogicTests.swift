@@ -978,6 +978,23 @@ final class BundledVersionStampTests: XCTestCase {
                        Date(timeIntervalSince1970: 1_792_173_776))
     }
 
+    /// jonhanke-nam/PsyNeuView#854: the commit fetch-psyneuview.sh records
+    /// beside the version, so PsyNeuView's About can name it without git.
+    /// The app reads the same stamp; an extra line must not upset it.
+    func testReadsTheRecordedCommit() throws {
+        let tree = try makeTree(stamp: "version=0.6.29\nref=v0.6.29\nrepo=jonhanke-nam/PsyNeuView\n"
+            + "released=2026-12-17T18:02:00Z\ncommit=12dc3c1e7cf6322e708e7e71b4466f5dc3aaac54\n")
+        defer { try? FileManager.default.removeItem(at: tree) }
+        XCTAssertEqual(BundledPsyNeuView.stampValue("commit", at: tree),
+                       "12dc3c1e7cf6322e708e7e71b4466f5dc3aaac54")
+        XCTAssertEqual(BundledPsyNeuView.installedVersion(at: tree), "0.6.29")
+        XCTAssertNotNil(BundledPsyNeuView.installedReleaseDate(at: tree))
+        // A failed lookup writes `commit=`: no commit, not an empty one.
+        let none = try makeTree(stamp: "version=0.6.29\ncommit=\n")
+        defer { try? FileManager.default.removeItem(at: none) }
+        XCTAssertNil(BundledPsyNeuView.stampValue("commit", at: none))
+    }
+
     /// A stamp from before #15, or a failed lookup (`released=`), has no date.
     func testNoReleaseDateMeansNone() throws {
         for stamp in ["version=0.6.2\nref=v0.6.2\n", "version=0.6.2\nreleased=\n", "version=0.6.2\nreleased=soon\n"] {

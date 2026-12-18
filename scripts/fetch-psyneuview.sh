@@ -15,8 +15,15 @@ source scripts/psyneuview-pin.conf
 ARCHIVE="Resources/psyneuview-${PSYNEUVIEW_VERSION}.tar.gz"
 
 if [ -f "${ARCHIVE}" ]; then
-    echo "  ✓ PsyNeuView ${PSYNEUVIEW_VERSION} already staged"
-    exit 0
+    # One staged before jonhanke-nam/PsyNeuView#854 records no commit, and a
+    # local release would ship it as is: stage it afresh.
+    if tar -xzOf "${ARCHIVE}" "psyneuview-${PSYNEUVIEW_VERSION}/BUNDLED_VERSION" 2>/dev/null \
+        | grep -Eq '^commit=[0-9a-f]{7,40}$'; then
+        echo "  ✓ PsyNeuView ${PSYNEUVIEW_VERSION} already staged"
+        exit 0
+    fi
+    echo "  ${ARCHIVE} records no commit; staging it again"
+    rm -f "${ARCHIVE}"
 fi
 
 command -v node >/dev/null || { echo "Error: node is required to build the frontend" >&2; exit 1; }
@@ -39,11 +46,29 @@ SRC="${TMP}/src"
 [ -d "${SRC}/backend" ]  || { echo "Error: no backend/ in the fetched tree" >&2; exit 1; }
 [ -d "${SRC}/frontend" ] || { echo "Error: no frontend/ in the fetched tree" >&2; exit 1; }
 
+# The commit the fetched tree is (jonhanke-nam/PsyNeuView#854). The tarball
+# has no git history, so PsyNeuView's About couldn't say: "Server commit:
+# unknown". GitHub's tarball names it: the full id in the archive's pax
+# header (as `git archive` writes it), else the short id ending the top
+# folder's name. Best effort: none found leaves it empty, as before.
+COMMIT="$(python3 - "${TMP}/src.tar.gz" <<'PY' 2>/dev/null || true
+import re, sys, tarfile
+with tarfile.open(sys.argv[1]) as t:
+    first = t.next()
+    found = re.fullmatch(r"[0-9a-f]{40}", t.pax_headers.get("comment", "").strip())
+    if not found and first is not None:
+        found = re.search(r"-([0-9a-f]{7,40})$", first.name.split("/")[0])
+    print(found.group(found.lastindex or 0) if found else "")
+PY
+)"
+[ -n "${COMMIT}" ] || echo "  (couldn't tell which commit ${PSYNEUVIEW_REF} is; About will say unknown)"
+
 echo "Building the frontend (this is why users never need Node)..."
 (
     cd "${SRC}/frontend"
     npm ci --silent 2>&1 | tail -2 || npm install --silent 2>&1 | tail -2
-    node node_modules/.bin/vite build 2>&1 | tail -3
+    # No git here, so the page's build info takes the commit from this.
+    PSYNEUVIEW_BUILD_COMMIT="${COMMIT}" node node_modules/.bin/vite build 2>&1 | tail -3
 )
 [ -f "${SRC}/frontend/dist/index.html" ] || { echo "Error: frontend build produced no dist/index.html" >&2; exit 1; }
 
@@ -74,6 +99,7 @@ version=${PSYNEUVIEW_VERSION}
 ref=${PSYNEUVIEW_REF}
 repo=${PSYNEUVIEW_REPO}
 released=${RELEASED}
+commit=${COMMIT}
 VERSION
 
 mkdir -p Resources
