@@ -52,7 +52,6 @@ extension SettingsBridge {
         case resetPanels = "pnv:menu-reset-panels"
         case fitGraph = "pnv:menu-fit-graph"
         case actualSize = "pnv:menu-actual-size"
-        case tidyInputsAndOutputs = "pnv:menu-tidy-io-rows"
         case diagnostics = "pnv:menu-diagnostics"
         // Tutorials
         case startWalkthrough = "pnv:menu-start-walkthrough"
@@ -202,6 +201,9 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     let file = NSMenu(title: "File")
     let edit = NSMenu(title: "Edit")
     let view = NSMenu(title: "View")
+    /// View ▸ Panels (PsyNeuView#607): which panels show, the standard
+    /// arrangements, and Reset Panels, as in the page's own View menu.
+    let panels = NSMenu(title: "Panels")
     let tutorials = NSMenu(title: "Tutorials")
     private let recent = NSMenu(title: "Open Recent")
     /// Every fixed item that is a page command.
@@ -210,7 +212,7 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private var tutorialsHead = 0
     private var matchingAKey = false
 
-    /// The layouts of the page's View ▸ Layouts (LAYOUT_PRESETS in its Toolbar).
+    /// The arrangements in the page's View ▸ Panels (LAYOUT_PRESETS in its Toolbar).
     static let layouts = [
         (id: "graph", title: "Graph Only"), (id: "code-graph", title: "Code + Graph"),
         (id: "graph-inspector", title: "Graph + Inspector"), (id: "everything", title: "Everything"),
@@ -220,7 +222,7 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
         self.context = context
         self.send = send
         super.init()
-        for menu in [file, edit, view, tutorials, recent] { menu.delegate = self }
+        for menu in [file, edit, view, panels, tutorials, recent] { menu.delegate = self }
         buildFile()
         buildEdit()
         buildView()
@@ -276,22 +278,26 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
         refresh(edit)
     }
 
+    /// "Layout" means the graph's node positions only (PsyNeuView#607), so the
+    /// panels have a submenu of their own: Panels ▸ the four panels, the
+    /// standard arrangements, and Reset Panels. Tidy Inputs and Outputs moved
+    /// to the graph toolbar's Custom ▾, with the other actions that move nodes.
     private func buildView() {
-        add("Graph Canvas", .toggleGraph, to: view)
-        add("Code Editor", .toggleCode, to: view)
-        add("Inspector / Tabs", .toggleBottom, to: view)
-        add("Components Panel (Open)", .togglePalette, to: view)
-        view.addItem(.separator())
-        let layoutsMenu = NSMenu(title: "Layouts")
-        for layout in Self.layouts { add(layout.title, .applyLayout, which: layout.id, to: layoutsMenu) }
-        view.addItem(withTitle: "Layouts", action: nil, keyEquivalent: "").submenu = layoutsMenu
-        add("Reset Panel Layout", .resetPanels, to: view)
+        add("Graph Canvas", .toggleGraph, to: panels)
+        add("Code Editor", .toggleCode, to: panels)
+        add("Inspector / Tabs", .toggleBottom, to: panels)
+        add("Components Panel (Open)", .togglePalette, to: panels)
+        panels.addItem(.separator())
+        for layout in Self.layouts { add(layout.title, .applyLayout, which: layout.id, to: panels) }
+        panels.addItem(.separator())
+        add("Reset Panels", .resetPanels, to: panels)
+        view.addItem(withTitle: "Panels", action: nil, keyEquivalent: "").submenu = panels
         view.addItem(.separator())
         add("Fit the Graph", .fitGraph, to: view)
         add("Actual Size", .actualSize, to: view)
-        add("Tidy Inputs and Outputs", .tidyInputsAndOutputs, to: view)
         view.addItem(.separator())
         add("Model Diagnostics", .diagnostics, to: view)
+        refresh(panels)
         refresh(view)
     }
 
@@ -412,10 +418,10 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// that are only labels out of its way.
     func withoutPageKeys(_ match: () -> Bool) -> Bool {
         matchingAKey = true
-        for menu in [file, edit, view] { refresh(menu) }
+        for menu in [file, edit, view, panels] { refresh(menu) }
         defer {
             matchingAKey = false
-            for menu in [file, edit, view] { refresh(menu) }
+            for menu in [file, edit, view, panels] { refresh(menu) }
         }
         return match()
     }
