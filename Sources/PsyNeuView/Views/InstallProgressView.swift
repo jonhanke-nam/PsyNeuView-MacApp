@@ -64,20 +64,13 @@ struct InstallProgressView: View {
     }
 
     private func row(_ state: ProgressEstimate.StepState, now: Date) -> some View {
-        HStack(spacing: 8) {
-            icon(state.status)
-                .frame(width: 16)
-            Text(state.step.title)
-                .foregroundStyle(titleStyle(state.status))
-            Spacer(minLength: 12)
-            // A step past its own usual time says so on its row only (#117).
-            Text(detail(state))
-                .font(.callout)
-                .monospacedDigit()
-                .foregroundStyle(detailStyle(state.step, now: now))
-                .lineLimit(1)
-        }
-        .accessibilityElement(children: .combine)
+        // A step past its own usual time says so on its row only (#117).
+        StepRow(
+            icon: icon(state.status),
+            title: state.step.title,
+            titleStyle: titleStyle(state.status),
+            note: detail(state),
+            noteStyle: detailStyle(state.step, now: now))
     }
 
     /// Pending and skipped steps read quieter than ones that ran.
@@ -121,10 +114,15 @@ struct InstallProgressView: View {
         case .done(let seconds):
             return ProgressEstimate.clock(seconds)
         case .skipped(let reason):
-            return reason.map { "skipped — \($0)" } ?? "not needed"
+            return Self.skippedNote(reason)
         case .failed:
             return "failed"
         }
+    }
+
+    /// A skipped step's note: why, when it is known.
+    static func skippedNote(_ reason: String?) -> String {
+        reason.map { "skipped — \($0)" } ?? "not needed"
     }
 
     /// Plain functions, not ternaries in the view body (see below).
@@ -165,5 +163,62 @@ struct InstallProgressView: View {
             }
         }
         .font(.caption)
+    }
+}
+
+/// One row of the checklist: the step's icon and name, and its note on the
+/// right (a time, or why it was skipped). Nothing on it is ever cut off
+/// (#153): a note too long to sit beside the name drops to its own line under
+/// the row, right-aligned as before, and wraps if it must; the name wraps
+/// rather than truncates. The full note is also the row's tooltip.
+struct StepRow<Icon: View>: View {
+    let icon: Icon
+    let title: String
+    let titleStyle: HierarchicalShapeStyle
+    let note: String
+    let noteStyle: AnyShapeStyle
+
+    var body: some View {
+        // The first layout that fits the width wins: beside the name when
+        // there's room, as before; otherwise under it.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                iconView
+                titleText
+                Spacer(minLength: 12)
+                noteText
+                    .fixedSize()
+            }
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    iconView
+                    titleText
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                noteText
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 24)
+                    .accessibilityIdentifier("install-step-note-below")
+            }
+        }
+        .help(note)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var iconView: some View {
+        icon.frame(width: 16)
+    }
+
+    private var titleText: some View {
+        Text(title).foregroundStyle(titleStyle)
+    }
+
+    private var noteText: some View {
+        Text(note)
+            .font(.callout)
+            .monospacedDigit()
+            .foregroundStyle(noteStyle)
     }
 }
