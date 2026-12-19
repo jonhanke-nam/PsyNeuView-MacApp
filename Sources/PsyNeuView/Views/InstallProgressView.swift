@@ -169,7 +169,7 @@ struct InstallProgressView: View {
 /// One row of the checklist: the step's icon and name, and its note on the
 /// right (a time, or why it was skipped). Nothing on it is ever cut off
 /// (#153): a note too long to sit beside the name drops to its own line under
-/// the row, right-aligned as before, and wraps if it must; the name wraps
+/// the row, starting a little in from the step name (#153: the owner chose left-aligned, slightly indented), and wraps if it must; the name wraps
 /// rather than truncates. The full note is also the row's tooltip.
 struct StepRow<Icon: View>: View {
     let icon: Icon
@@ -189,7 +189,7 @@ struct StepRow<Icon: View>: View {
                 noteText
                     .fixedSize()
             }
-            VStack(alignment: .trailing, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     iconView
                     titleText
@@ -197,9 +197,10 @@ struct StepRow<Icon: View>: View {
                     Spacer(minLength: 0)
                 }
                 noteText
-                    .multilineTextAlignment(.trailing)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 24)
+                    // The name starts 24 pt in (icon 16 + gap 8); the note a little further.
+                    .padding(.leading, 36)
                     .accessibilityIdentifier("install-step-note-below")
             }
         }
