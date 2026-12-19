@@ -52,13 +52,15 @@ final class PageMenuTests: XCTestCase {
         XCTAssertEqual(titles(m.edit), [
             "Undo", "Redo", "History…", "-", "Cut", "Copy", "Paste", "Select All", "-", "Add Component…",
         ])
+        // PsyNeuView#607: "layout" is the graph's node positions only; the
+        // panels have their own submenu, and Tidy moved to the graph toolbar.
         XCTAssertEqual(titles(m.view), [
-            "Graph Canvas", "Code Editor", "Inspector / Tabs", "Components Panel (Open)", "-",
-            "Layouts", "Reset Panel Layout", "-", "Fit the Graph", "Actual Size", "Tidy Inputs and Outputs", "-",
-            "Model Diagnostics",
+            "Panels", "-", "Fit the Graph", "Actual Size", "-", "Model Diagnostics",
         ])
-        XCTAssertEqual(titles(try submenu("Layouts", of: m.view)),
-                       ["Graph Only", "Code + Graph", "Graph + Inspector", "Everything"])
+        XCTAssertEqual(titles(try submenu("Panels", of: m.view)), [
+            "Graph Canvas", "Code Editor", "Inspector / Tabs", "Components Panel (Open)", "-",
+            "Graph Only", "Code + Graph", "Graph + Inspector", "Everything", "-", "Reset Panels",
+        ])
     }
 
     /// Cut, Copy, Paste and Select All stay native: the responder chain, no page.
@@ -74,7 +76,7 @@ final class PageMenuTests: XCTestCase {
     func testChoosingAnItemSendsItsCommand() throws {
         let m = menus()
         m.choose(try item(.save, in: m))
-        m.choose(try submenu("Layouts", of: m.view).items[1])
+        m.choose(try submenu("Panels", of: m.view).items[6])
         XCTAssertEqual(sent, [.init(command: .save), .init(command: .applyLayout, which: "code-graph")])
     }
 
@@ -112,7 +114,7 @@ final class PageMenuTests: XCTestCase {
             "pnv:menu-reset-model": ["enabled": true, "title": "Reset This Demo Model"],
         ]])
         open(m.file)
-        open(m.view)
+        open(m.panels)
         XCTAssertTrue(m.validateMenuItem(try item(.save, in: m)))
         XCTAssertFalse(m.validateMenuItem(try item(.saveCopy, in: m)))
         XCTAssertFalse(m.validateMenuItem(try item(.versions, in: m)), "a command the page didn't list can't run")
@@ -125,7 +127,7 @@ final class PageMenuTests: XCTestCase {
 
         context = page(["items": [:] as [String: Any]])
         open(m.file)
-        open(m.view)
+        open(m.panels)
         XCTAssertTrue(try item(.resetModel, in: m).isHidden)
         XCTAssertEqual(try item(.toggleCode, in: m).state, .off)
     }
@@ -305,7 +307,7 @@ final class PageMenuTests: XCTestCase {
             "pnv:menu-open-from-path": ["enabled": true],
             "pnv:menu-save-copy": ["enabled": true],
         ]])
-        for menu in [m.file, m.edit, m.view] { open(menu) }
+        for menu in [m.file, m.edit, m.view, m.panels] { open(menu) }
         XCTAssertEqual(try item(.save, in: m).keyEquivalent, "s", "shown beside the item")
 
         XCTAssertFalse(bar.performKeyEquivalent(with: try press(Key.s)))
