@@ -91,7 +91,7 @@ enum MenuShortcuts {
     static let reservedForTheWebApp: Set<String> = [
         "s",  // save the model
         "z",  // undo — model-wide, not just text
-        "i",  // show the Inspector
+        "i",  // Show the Inspect tab (PsyNeuView#937)
         "o",  // open a model
         "f",  // find in the editor
         "r",  // reload

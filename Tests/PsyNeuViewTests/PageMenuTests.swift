@@ -58,8 +58,8 @@ final class PageMenuTests: XCTestCase {
             "Panels", "-", "Fit the Graph", "Actual Size", "-", "Model Diagnostics",
         ])
         XCTAssertEqual(titles(try submenu("Panels", of: m.view)), [
-            "Graph Canvas", "Code Editor", "Inspector / Tabs", "Components Panel (Open)", "-",
-            "Graph Only", "Code + Graph", "Graph + Inspector", "Everything", "-", "Reset Panels",
+            "Graph Canvas", "Code Editor", "Tabs Panel", "Components Panel (Open)", "-",
+            "Graph Only", "Code + Graph", "Graph + Tabs", "Everything", "-", "Reset Panels",
         ])
     }
 
