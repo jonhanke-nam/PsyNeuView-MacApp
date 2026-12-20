@@ -154,6 +154,17 @@ the Mac, the hand-test checklist per release, and the fresh-user test on a
 second macOS account. The backend is told which app launched it in
 `PSYNEUVIEW_APP_FLAVOR` (`release` or `test`), documented there.
 
+### Issues and pull requests
+
+The same rules as PsyNeuView apply here:
+[Keeping the record on the issue](https://github.com/jonhanke-nam/PsyNeuView/blob/devel/docs/issue-workflow.md).
+In short: decisions, reviewed pictures (the Picture log), the closing comment
+and CI catches are written on the issue; left-out items and bugs found along
+the way become new issues, drafted first and approved by the owner; pull
+requests say `Refs #N`, not `Closes #N`; and only the owner closes issues.
+Pull requests target `jonhanke-devel`. The pull request template has the
+checklist.
+
 ### Open in Xcode
 
 ```bash
