@@ -47,6 +47,14 @@ struct InstallProgressView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
 
+                // A step waiting on GitHub says so (#160).
+                if let note = progress.stepNote {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 // Why the first start after new packages is slow (#228).
                 if let notice = progress.slowStartNotice(at: now) {
                     Text(notice)

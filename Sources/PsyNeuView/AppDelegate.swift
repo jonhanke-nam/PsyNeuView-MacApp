@@ -2328,6 +2328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installer.onDetail = { [weak self] step, detail in
             self?.startupProgress?.note(detail, under: ProgressStep(step))
         }
+        PyPIFallbackPrompt.attach(to: installer) { [weak self] in self?.startupProgress }
 
         Task { @MainActor in
             let repaired = await installer.repairEnvironment(
@@ -2828,6 +2829,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installer.onDetail = { [weak self] step, detail in
             self?.startupProgress?.note(detail, under: ProgressStep(step))
         }
+        // Says on the step when GitHub refuses the download (#160). Nobody is
+        // here to accept PyPI's release instead, so it isn't offered.
+        installer.onStepNote = { [weak self] step, note in
+            self?.startupProgress?.say(note, on: ProgressStep(step))
+        }
         // The release pins one PsyNeuLink commit for all its checks (#96).
         let environment = ProcessInfo.processInfo.environment
         let unattendedPipArgs = UnattendedSetup.pipArgs(environment: environment)
@@ -3079,6 +3085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             installer.onDetail = { [weak self] step, detail in
                 self?.startupProgress?.note(detail, under: ProgressStep(step))
             }
+            PyPIFallbackPrompt.attach(to: installer) { [weak self] in self?.startupProgress }
             let updatingTo = BundledPsyNeuView.installedVersion(at: tree).map { "Updating PsyNeuView to \($0). " } ?? ""
             installer.onNotice = { [weak self] notice in
                 self?.showStartingWindow(status: updatingTo + notice)
