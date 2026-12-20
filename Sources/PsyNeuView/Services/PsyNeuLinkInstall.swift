@@ -232,6 +232,103 @@ enum PsyNeuLinkInstall {
         "PsyNeuView couldn't reach the internet to download Python packages. "
         + "Connect to the internet, then click Try Again."
 
+    // MARK: - GitHub refused the download (#160)
+
+    /// What git prints when GitHub answers a public clone with a login
+    /// prompt, or turns it away for a while. Seen on a first launch in the
+    /// upgrade tests (#160): "could not read Username for
+    /// 'https://github.com': terminal prompts disabled", and a minute later
+    /// the same repository downloaded fine. Not a network failure: the
+    /// network was there, GitHub said no.
+    static let gitHubRefusalMarkers = [
+        "could not read Username for 'https://github.com'",
+        "Authentication failed for 'https://github.com",
+        "The requested URL returned error: 429",
+        "The requested URL returned error: 403",
+        "The requested URL returned error: 502",
+        "The requested URL returned error: 503",
+    ]
+
+    /// Whether a failed run failed because GitHub refused the download.
+    static func isGitHubRefusal(_ output: String) -> Bool {
+        gitHubRefusalMarkers.contains { output.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// How long to wait before each further try after GitHub refused the
+    /// download, in seconds: growing, because a refusal that outlasts the
+    /// first wait is more likely a rate limit than a blip. About a minute in
+    /// all, with someone watching the step say so.
+    static let gitHubRefusalRetryDelays: [UInt64] = [5, 15, 30]
+
+    /// What the step says before each further try.
+    static func gitHubRefusalNotice(delay: UInt64, attempt: Int) -> String {
+        "GitHub refused the PsyNeuLink download; trying again in \(delay) s "
+            + "(try \(attempt + 1) of \(gitHubRefusalRetryDelays.count + 1))."
+    }
+
+    /// What setup says when GitHub kept refusing and nothing else was tried.
+    static let gitHubRefusalMessage =
+        "GitHub refused to let PsyNeuView download PsyNeuLink, several times. "
+        + "This usually passes within minutes: click Try Again. Show Logs has "
+        + "GitHub's answer on the line that says \"could not read Username\" or similar."
+
+    /// Whether the source is Princeton's own PsyNeuLink repository on GitHub,
+    /// whose releases are also on PyPI. A fork's branch is not on PyPI, so it
+    /// is never offered a PyPI release in its place.
+    static func isPrincetonSource(_ pnlPipArgs: [String]) -> Bool {
+        guard case .git(let url) = kind(of: pnlPipArgs) else { return false }
+        return url.lowercased().hasPrefix("git+https://github.com/princetonuniversity/psyneulink.git@")
+            || url.lowercased().hasPrefix("git+https://github.com/princetonuniversity/psyneulink@")
+    }
+
+    /// What to do after GitHub refused the download.
+    enum RefusalStep: Equatable, Sendable {
+        /// Wait this long, then run the same command again.
+        case retry(afterSeconds: UInt64)
+        /// The retries are spent and the source is Princeton's: ask whether
+        /// to install PsyNeuLink's PyPI release instead.
+        case offerPyPI
+        /// The retries are spent and there is nothing else to offer.
+        case giveUp
+    }
+
+    /// The decision after a refusal, with `retriesDone` further tries already
+    /// made. Pure, for the tests.
+    static func afterGitHubRefusal(retriesDone: Int, pnlPipArgs: [String]) -> RefusalStep {
+        if retriesDone < gitHubRefusalRetryDelays.count {
+            return .retry(afterSeconds: gitHubRefusalRetryDelays[retriesDone])
+        }
+        return isPrincetonSource(pnlPipArgs) ? .offerPyPI : .giveUp
+    }
+
+    /// The pip arguments for PyPI's release `version`, pinned, so what is
+    /// installed is the version the question named.
+    static func pypiArgs(version: String) -> [String] {
+        ["psyneulink==\(version)"]
+    }
+
+    /// The newest release's version from PyPI's JSON API answer
+    /// (`https://pypi.org/pypi/psyneulink/json`), or nil.
+    static func pypiVersion(fromJSON data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let info = object["info"] as? [String: Any],
+              let version = info["version"] as? String,
+              !version.isEmpty else { return nil }
+        return version
+    }
+
+    static let pypiJSONURL = URL(string: "https://pypi.org/pypi/psyneulink/json")!
+
+    /// The question setup asks before installing the PyPI release instead.
+    static func pypiOfferText(version: String) -> (title: String, message: String) {
+        ("GitHub refused the PsyNeuLink download",
+         "PsyNeuView tried to download PsyNeuLink from Princeton's repository on GitHub "
+         + "four times, and GitHub refused each time.\n\n"
+         + "Install PsyNeuLink \(version), its latest release on PyPI, instead? "
+         + "It is the same project's published release, usually a little older than "
+         + "the devel branch. You can switch back to GitHub later in Settings.")
+    }
+
     /// What to do after a run ended.
     enum Outcome: Equatable, Sendable {
         case installed
