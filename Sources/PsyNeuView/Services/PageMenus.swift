@@ -215,7 +215,7 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// The arrangements in the page's View ▸ Panels (LAYOUT_PRESETS in its Toolbar).
     static let layouts = [
         (id: "graph", title: "Graph Only"), (id: "code-graph", title: "Code + Graph"),
-        (id: "graph-inspector", title: "Graph + Inspector"), (id: "everything", title: "Everything"),
+        (id: "graph-inspector", title: "Graph + Tabs"), (id: "everything", title: "Everything"),
     ]
 
     init(context: @escaping () -> Context = { Context() }, send: @escaping (Request) -> Void = { _ in }) {
@@ -285,7 +285,7 @@ final class PageMenus: NSObject, NSMenuDelegate, NSMenuItemValidation {
     private func buildView() {
         add("Graph Canvas", .toggleGraph, to: panels)
         add("Code Editor", .toggleCode, to: panels)
-        add("Inspector / Tabs", .toggleBottom, to: panels)
+        add("Tabs Panel", .toggleBottom, to: panels)
         add("Components Panel (Open)", .togglePalette, to: panels)
         panels.addItem(.separator())
         for layout in Self.layouts { add(layout.title, .applyLayout, which: layout.id, to: panels) }
