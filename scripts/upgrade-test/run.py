@@ -285,6 +285,9 @@ def api(path, body=None):
         return json.load(r)
 
 
+SHOW_GRAPH_NOTICE = "text: The show_graph tab is now a developer setting"
+
+
 def page_is_up():
     return "button: PsyNeuView ▾" in screen()
 
@@ -363,7 +366,14 @@ def require_running(version, old_pid):
     wait(f"PsyNeuView {version} to open by itself",
          lambda: pid() not in (None, old_pid) and running_version() == version, 300)
     say(f"PsyNeuView {version} opened")
-    wait("its page", page_is_up, 1200, 3)
+    # A one-time notice for people upgrading can cover the page; like the tour
+    # offer it is modal, so seeing it means the page is up. PsyNeuView#856: the
+    # show_graph tab became a developer setting, kept on for existing users.
+    wait("its page", lambda: page_is_up() or SHOW_GRAPH_NOTICE in screen(), 1200, 3)
+    if SHOW_GRAPH_NOTICE in screen():
+        say("It says the show_graph tab is now a developer setting, kept on")
+        press("^OK$", 30)
+        wait("its page, after the notice", page_is_up, 60)
     wait("its server", lambda: healthy(), 120, 2)
     say_start_time(version)
     if default("lastRunAppVersion") != version:
