@@ -269,7 +269,7 @@ enum PsyNeuLinkInstall {
     /// What setup says when GitHub kept refusing and nothing else was tried.
     static let gitHubRefusalMessage =
         "GitHub refused to let PsyNeuView download PsyNeuLink, several times. "
-        + "This usually passes within minutes: click Try Again. Show Logs has "
+        + "This usually passes within minutes, so try setup again shortly. The log has "
         + "GitHub's answer on the line that says \"could not read Username\" or similar."
 
     /// Whether the source is Princeton's own PsyNeuLink repository on GitHub,
@@ -305,6 +305,26 @@ enum PsyNeuLinkInstall {
     /// installed is the version the question named.
     static func pypiArgs(version: String) -> [String] {
         ["psyneulink==\(version)"]
+    }
+
+    /// The same command, made to replace whatever PsyNeuLink is installed:
+    /// the PyPI release taken in place of a refused GitHub download must not
+    /// be judged satisfied by a git build with the same version (#160). Only
+    /// PsyNeuLink is reinstalled; a pip run that brings dependencies is left
+    /// alone, since forcing it would reinstall the whole tree.
+    static func replacingPsyNeuLink(_ arguments: [String], tool: Tool) -> [String] {
+        switch tool {
+        case .uv:
+            guard !arguments.contains("--reinstall-package") else { return arguments }
+            var out = arguments
+            out.insert(contentsOf: ["--reinstall-package", "psyneulink"], at: min(2, out.count))
+            return out
+        case .pip:
+            guard arguments.contains("--no-deps"), !arguments.contains("--force-reinstall") else { return arguments }
+            var out = arguments
+            out.insert("--force-reinstall", at: min(1, out.count))
+            return out
+        }
     }
 
     /// The newest release's version from PyPI's JSON API answer

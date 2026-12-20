@@ -69,4 +69,21 @@ final class GitHubRefusalTests: XCTestCase {
         XCTAssertTrue(PsyNeuLinkInstall.pypiOfferText(version: "0.19.1.0").message.contains("PsyNeuLink 0.19.1.0"))
         XCTAssertEqual(PsyNeuLinkInstall.pypiArgs(version: "0.19.1.0"), ["psyneulink==0.19.1.0"])
     }
+
+    func testPyPIReleaseReplacesAGitBuildOnly() {
+        let pypi = PsyNeuLinkInstall.pypiArgs(version: "0.19.1.0")
+        let uvAfterLock = PsyNeuLinkInstall.command(tool: .uv, pnlPipArgs: pypi, position: .afterLock).arguments
+        XCTAssertEqual(PsyNeuLinkInstall.replacingPsyNeuLink(uvAfterLock, tool: .uv),
+                       ["pip", "install", "--reinstall-package", "psyneulink", "--link-mode=clone",
+                        "--no-deps", "psyneulink==0.19.1.0"])
+        let pipAfterLock = PsyNeuLinkInstall.command(tool: .pip, pnlPipArgs: pypi, position: .afterLock).arguments
+        XCTAssertEqual(PsyNeuLinkInstall.replacingPsyNeuLink(pipAfterLock, tool: .pip),
+                       ["install", "--force-reinstall", "--no-deps", "psyneulink==0.19.1.0"])
+        // A pip run that brings dependencies isn't forced: that would reinstall the tree.
+        let pipFirst = PsyNeuLinkInstall.command(tool: .pip, pnlPipArgs: pypi, position: .first).arguments
+        XCTAssertEqual(PsyNeuLinkInstall.replacingPsyNeuLink(pipFirst, tool: .pip), pipFirst)
+        // Already replacing: unchanged.
+        let uvOverride = PsyNeuLinkInstall.command(tool: .uv, pnlPipArgs: pypi, position: .override).arguments
+        XCTAssertEqual(PsyNeuLinkInstall.replacingPsyNeuLink(uvOverride, tool: .uv), uvOverride)
+    }
 }

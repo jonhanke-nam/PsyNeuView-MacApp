@@ -354,7 +354,8 @@ final class Installer {
                          + "(\(error.localizedDescription)); removing it.\n")
             try? FileManager.default.removeItem(at: EnvironmentCarry.venv(ofTree: repoPath))
         }
-        if failedForWantOfNetwork { return false }
+        // A new environment would meet the same refusal, and ask again (#160).
+        if failedForWantOfNetwork || gitHubRefused { return false }
         appendOutput("Building a new Python environment instead.\n")
         onNotice?("Reusing the Python environment didn't work, so a new one is being built. "
                   + "This takes a few minutes, once.")
@@ -714,7 +715,12 @@ final class Installer {
         var fellBack = false
         var refusalRetries = 0
         while true {
-            let command = PsyNeuLinkInstall.command(tool: tool, pnlPipArgs: pnlPipArgs, position: position)
+            var command = PsyNeuLinkInstall.command(tool: tool, pnlPipArgs: pnlPipArgs, position: position)
+            // The PyPI release must replace a git build already there, even
+            // one with the same version number (#160).
+            if pypiFallbackArgs != nil {
+                command.arguments = PsyNeuLinkInstall.replacingPsyNeuLink(command.arguments, tool: tool)
+            }
             let executable = tool == .uv ? (uvPath ?? venvPip.path) : venvPip.path
             appendOutput("Installing PsyNeuLink from chosen source "
                          + "(\(pnlPipArgs.joined(separator: " "))) with \(tool.name)...\n")
@@ -728,8 +734,20 @@ final class Installer {
                 onOutput: streamToLog()
             )
             endTimeline()
-            if exitCode == 0 { say(nil); return .installed }
+            // No internet first (#57): it skips a refusal, and its last try
+            // may itself meet one, which the refusal policy then answers.
+            if exitCode != 0, tool == .uv, let uvPath {
+                exitCode = await retryOfflineIfNetwork(
+                    exitCode: exitCode, uvPath: uvPath, arguments: command.arguments,
+                    label: command.label, id: command.timelineID,
+                    backendDir: backendDir, environment: environment)
+                // pip can't reach the network either; its forty lines of
+                // retries would only bury the reason (#57).
+                if failedForWantOfNetwork { return .failed(reason: PsyNeuLinkInstall.offlineMessage) }
+            }
+            if exitCode == 0 { return .installed }
 
+            // GitHub refused (#160): pip would only meet the same answer.
             if PsyNeuLinkInstall.isGitHubRefusal(runOutput) {
                 switch PsyNeuLinkInstall.afterGitHubRefusal(retriesDone: refusalRetries, pnlPipArgs: pnlPipArgs) {
                 case .retry(let delay):
@@ -738,9 +756,9 @@ final class Installer {
                     appendOutput(notice + "\n")
                     say(notice)
                     try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    say(nil)
                     continue
                 case .offerPyPI:
-                    say(nil)
                     if let args = await offerPyPIRelease() {
                         pnlPipArgs = args
                         pypiFallbackArgs = args
@@ -751,23 +769,12 @@ final class Installer {
                     appendOutput(PsyNeuLinkInstall.gitHubRefusalMessage + "\n")
                     return .failed(reason: PsyNeuLinkInstall.gitHubRefusalMessage)
                 case .giveUp:
-                    say(nil)
                     gitHubRefused = true
                     appendOutput(PsyNeuLinkInstall.gitHubRefusalMessage + "\n")
                     return .failed(reason: PsyNeuLinkInstall.gitHubRefusalMessage)
                 }
             }
-            say(nil)
 
-            if tool == .uv, let uvPath {
-                exitCode = await retryOfflineIfNetwork(
-                    exitCode: exitCode, uvPath: uvPath, arguments: command.arguments,
-                    label: command.label, id: command.timelineID,
-                    backendDir: backendDir, environment: environment)
-                // pip can't reach the network either; its forty lines of
-                // retries would only bury the reason (#57).
-                if failedForWantOfNetwork { return .failed(reason: PsyNeuLinkInstall.offlineMessage) }
-            }
             let outcome = PsyNeuLinkInstall.outcome(exitCode: exitCode, tool: tool, pipAvailable: pipAvailable)
             guard case .retryWithPip(let reason) = outcome else { return outcome }
             appendOutput("\(reason) — retrying with pip. uv's output above says what it objected to.\n")
@@ -796,7 +803,6 @@ final class Installer {
 
     private func say(_ note: String?) {
         onStepNote?(.installPythonDeps, note)
-        if let note { onNotice?(note) }
     }
 
     /// Find PyPI's newest release and ask about it; the pip arguments for it
