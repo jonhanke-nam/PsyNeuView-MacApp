@@ -491,6 +491,7 @@ struct SetupWizardView: View {
             clonesPsyNeuLink: pnlChoice == .clone), context: .firstStart)
         progress = tracker
         installer.onStepChange = { step, status in tracker.apply(step, status) }
+        PyPIFallbackPrompt.attach(to: installer) { tracker }
 
         guard await cloneIfChosen() else {
             isInstalling = false

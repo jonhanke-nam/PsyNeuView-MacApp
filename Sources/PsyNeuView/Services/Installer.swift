@@ -354,7 +354,8 @@ final class Installer {
                          + "(\(error.localizedDescription)); removing it.\n")
             try? FileManager.default.removeItem(at: EnvironmentCarry.venv(ofTree: repoPath))
         }
-        if failedForWantOfNetwork { return false }
+        // A new environment would meet the same refusal, and ask again (#160).
+        if failedForWantOfNetwork || gitHubRefused { return false }
         appendOutput("Building a new Python environment instead.\n")
         onNotice?("Reusing the Python environment didn't work, so a new one is being built. "
                   + "This takes a few minutes, once.")
@@ -537,6 +538,11 @@ final class Installer {
                 stepStatuses[.installPythonDeps] = .failed(PsyNeuLinkInstall.offlineMessage)
                 return false
             }
+            // Without the lock it would meet the same refusal, and ask again.
+            if gitHubRefused {
+                stepStatuses[.installPythonDeps] = .failed(PsyNeuLinkInstall.gitHubRefusalMessage)
+                return false
+            }
             appendOutput("Installing from the lock didn't work — installing without it.\n")
         }
 
@@ -688,8 +694,13 @@ final class Installer {
 
     /// Install PsyNeuLink with uv, then with pip if uv couldn't (#224).
     /// Each run is timed on its own; the log says when pip takes over, and why.
+    ///
+    /// When GitHub refuses the download (#160), the same command runs again
+    /// after a growing pause, the step saying so; pip would only meet the
+    /// same refusal. If GitHub keeps refusing and the source is Princeton's,
+    /// the user is asked whether to install PsyNeuLink's PyPI release instead.
     private func installPsyNeuLink(
-        pnlPipArgs: [String],
+        pnlPipArgs chosenPipArgs: [String],
         position: PsyNeuLinkInstall.Position,
         uvPath: String?,
         venvPip: URL,
@@ -697,14 +708,24 @@ final class Installer {
         environment: [String: String]
     ) async -> PsyNeuLinkInstall.Outcome {
         let pipAvailable = FileManager.default.fileExists(atPath: venvPip.path)
+        // Once the user took the PyPI release, every later PsyNeuLink run of
+        // this install uses it too.
+        var pnlPipArgs = pypiFallbackArgs ?? chosenPipArgs
         var tool: PsyNeuLinkInstall.Tool = uvPath != nil ? .uv : .pip
         var fellBack = false
+        var refusalRetries = 0
         while true {
-            let command = PsyNeuLinkInstall.command(tool: tool, pnlPipArgs: pnlPipArgs, position: position)
+            var command = PsyNeuLinkInstall.command(tool: tool, pnlPipArgs: pnlPipArgs, position: position)
+            // The PyPI release must replace a git build already there, even
+            // one with the same version number (#160).
+            if pypiFallbackArgs != nil {
+                command.arguments = PsyNeuLinkInstall.replacingPsyNeuLink(command.arguments, tool: tool)
+            }
             let executable = tool == .uv ? (uvPath ?? venvPip.path) : venvPip.path
             appendOutput("Installing PsyNeuLink from chosen source "
                          + "(\(pnlPipArgs.joined(separator: " "))) with \(tool.name)...\n")
-            beginTimeline(label: command.label, id: command.timelineID + (fellBack ? "-pip" : ""))
+            let suffix = (fellBack ? "-pip" : "") + (refusalRetries > 0 ? "-retry\(refusalRetries)" : "")
+            beginTimeline(label: command.label, id: command.timelineID + suffix)
             var exitCode = await Shell.runStreaming(
                 executable,
                 arguments: command.arguments,
@@ -713,7 +734,9 @@ final class Installer {
                 onOutput: streamToLog()
             )
             endTimeline()
-            if tool == .uv, let uvPath {
+            // No internet first (#57): it skips a refusal, and its last try
+            // may itself meet one, which the refusal policy then answers.
+            if exitCode != 0, tool == .uv, let uvPath {
                 exitCode = await retryOfflineIfNetwork(
                     exitCode: exitCode, uvPath: uvPath, arguments: command.arguments,
                     label: command.label, id: command.timelineID,
@@ -722,12 +745,87 @@ final class Installer {
                 // retries would only bury the reason (#57).
                 if failedForWantOfNetwork { return .failed(reason: PsyNeuLinkInstall.offlineMessage) }
             }
+            if exitCode == 0 { return .installed }
+
+            // GitHub refused (#160): pip would only meet the same answer.
+            if PsyNeuLinkInstall.isGitHubRefusal(runOutput) {
+                switch PsyNeuLinkInstall.afterGitHubRefusal(retriesDone: refusalRetries, pnlPipArgs: pnlPipArgs) {
+                case .retry(let delay):
+                    refusalRetries += 1
+                    let notice = PsyNeuLinkInstall.gitHubRefusalNotice(delay: delay, attempt: refusalRetries)
+                    appendOutput(notice + "\n")
+                    say(notice)
+                    try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+                    say(nil)
+                    continue
+                case .offerPyPI:
+                    if let args = await offerPyPIRelease() {
+                        pnlPipArgs = args
+                        pypiFallbackArgs = args
+                        refusalRetries = 0
+                        continue
+                    }
+                    gitHubRefused = true
+                    appendOutput(PsyNeuLinkInstall.gitHubRefusalMessage + "\n")
+                    return .failed(reason: PsyNeuLinkInstall.gitHubRefusalMessage)
+                case .giveUp:
+                    gitHubRefused = true
+                    appendOutput(PsyNeuLinkInstall.gitHubRefusalMessage + "\n")
+                    return .failed(reason: PsyNeuLinkInstall.gitHubRefusalMessage)
+                }
+            }
+
             let outcome = PsyNeuLinkInstall.outcome(exitCode: exitCode, tool: tool, pipAvailable: pipAvailable)
             guard case .retryWithPip(let reason) = outcome else { return outcome }
             appendOutput("\(reason) — retrying with pip. uv's output above says what it objected to.\n")
             tool = .pip
             fellBack = true
         }
+    }
+
+    /// Whether GitHub kept refusing the PsyNeuLink download and nothing else
+    /// was installed in its place (#160).
+    private(set) var gitHubRefused = false
+
+    /// The PyPI release the user accepted in place of a refused GitHub
+    /// download (#160), as pip arguments; nil until then.
+    private(set) var pypiFallbackArgs: [String]?
+
+    /// Asks whether to install PsyNeuLink's PyPI release, named by version,
+    /// in place of a GitHub source that kept refusing (#160). Nil where
+    /// nobody can answer (an unattended setup): no PyPI release, then —
+    /// switching source is the user's choice, never made for them.
+    var confirmPyPIFallback: ((_ version: String) async -> Bool)?
+
+    /// A short line on the package-install step while it waits on GitHub
+    /// (#160), and nil when the wait is over.
+    var onStepNote: ((InstallStep, String?) -> Void)?
+
+    private func say(_ note: String?) {
+        onStepNote?(.installPythonDeps, note)
+    }
+
+    /// Find PyPI's newest release and ask about it; the pip arguments for it
+    /// if the user said yes.
+    private func offerPyPIRelease() async -> [String]? {
+        guard let confirm = confirmPyPIFallback else {
+            appendOutput("Nobody to ask about PsyNeuLink's PyPI release instead (unattended setup).\n")
+            return nil
+        }
+        var request = URLRequest(url: PsyNeuLinkInstall.pypiJSONURL)
+        request.timeoutInterval = 15
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let version = PsyNeuLinkInstall.pypiVersion(fromJSON: data) else {
+            appendOutput("Couldn't find PsyNeuLink's latest release on PyPI to offer instead.\n")
+            return nil
+        }
+        appendOutput("Asking whether to install PsyNeuLink \(version) from PyPI instead.\n")
+        guard await confirm(version) else {
+            appendOutput("Declined: staying with the GitHub source.\n")
+            return nil
+        }
+        appendOutput("Installing PsyNeuLink \(version) from PyPI, as accepted.\n")
+        return PsyNeuLinkInstall.pypiArgs(version: version)
     }
 
     /// Whether to install the chosen PsyNeuLink source before the backend
@@ -816,7 +914,9 @@ final class Installer {
         backendDir: URL,
         environment: [String: String]
     ) async -> Int32 {
-        guard exitCode != 0, PsyNeuLinkInstall.isNetworkFailure(runOutput) else { return exitCode }
+        // A GitHub refusal is answered by `installPsyNeuLink` (#160), not here.
+        guard exitCode != 0, PsyNeuLinkInstall.isNetworkFailure(runOutput),
+              !PsyNeuLinkInstall.isGitHubRefusal(runOutput) else { return exitCode }
         appendOutput("The internet couldn't be reached — trying again with what's already downloaded.\n")
         beginTimeline(label: label + " (offline)", id: id + "-offline")
         var lastExit = await Shell.runStreaming(

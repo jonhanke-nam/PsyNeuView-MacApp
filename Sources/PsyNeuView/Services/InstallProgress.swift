@@ -211,6 +211,16 @@ final class InstallProgress {
         details[step, default: []].append(detail)
     }
 
+    /// A line said under the checklist while a step waits on something
+    /// outside it (#160): "GitHub refused the PsyNeuLink download; trying
+    /// again in 15 s". Nil to clear it.
+    private(set) var stepNote: String?
+
+    func say(_ note: String?, on step: ProgressStep) {
+        guard statuses[step] != nil else { return }
+        stepNote = note
+    }
+
     /// Whether a step is still to come: the start that follows a repair or an
     /// update continues the same checklist rather than starting a new one.
     func isPending(_ step: ProgressStep) -> Bool {
